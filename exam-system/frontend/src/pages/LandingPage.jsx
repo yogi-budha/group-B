@@ -264,7 +264,7 @@ export default function LandingPage() {
 
       {/* Footer */}
       <footer className="relative z-10 border-t border-white/5 py-8 px-6 text-center text-slate-600 text-sm">
-        © 2024 ExamShieldAI · Built with React, Node.js & TensorFlow.js
+        © 2026 ExamShieldAI · Built with React, Node.js & TensorFlow.js
       </footer>
     </div>
   );

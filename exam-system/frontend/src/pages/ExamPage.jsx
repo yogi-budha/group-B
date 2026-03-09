@@ -58,7 +58,7 @@ export default function ExamPage() {
       setPhase('submitted');
 
       if (res.data.alreadySubmitted) {
-        setSubmitMessage('This exam was already submitted earlier. Displaying previous result.');
+        setSubmitMessage('Submission updated. Displaying latest result.');
       } else {
         setSubmitMessage(auto ? 'Auto-submitted due to too many warnings.' : 'Exam submitted successfully.');
       }
@@ -298,7 +298,7 @@ export default function ExamPage() {
                 <h2 className="text-xl font-semibold text-white">Exam Submitted</h2>
                 <p className="text-slate-400 text-sm mt-1">
                   {result.alreadySubmitted
-                    ? 'This exam was already submitted earlier (showing previous result).'
+                    ? 'Submission updated. Showing the latest result.'
                     : result.autoSubmitted
                     ? 'Auto-submitted due to excessive warnings.'
                     : 'You submitted the exam successfully.'}
@@ -306,7 +306,7 @@ export default function ExamPage() {
                 {(result.autoSubmitted || result.alreadySubmitted) && (
                   <p className="mt-2 text-xs text-amber-200">
                     {result.alreadySubmitted
-                      ? 'You can view your previous result below.'
+                      ? 'Your latest score has been recorded.'
                       : 'This exam was auto-submitted because you exceeded the allowed number of warnings.'}
                   </p>
                 )}

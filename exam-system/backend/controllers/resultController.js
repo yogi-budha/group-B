@@ -6,9 +6,6 @@ exports.submitExam = async (req, res) => {
   try {
     const { examId, answers, timeTaken, autoSubmitted } = req.body;
     const existing = await Result.findOne({ studentId: req.user._id, examId });
-    if (existing) {
-      return res.status(200).json({ ...existing.toObject(), alreadySubmitted: true });
-    }
 
     const questions = await Question.find({ examId });
     const exam = await Exam.findById(examId);
@@ -27,7 +24,7 @@ exports.submitExam = async (req, res) => {
     const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
     const passed = percentage >= (exam.passingMarks || 50);
 
-    const result = await Result.create({
+    const resultData = {
       studentId: req.user._id,
       examId,
       answers: processedAnswers,
@@ -36,9 +33,16 @@ exports.submitExam = async (req, res) => {
       percentage,
       passed,
       timeTaken: timeTaken || 0,
-      autoSubmitted: autoSubmitted || false
-    });
+      autoSubmitted: autoSubmitted || false,
+      submittedAt: new Date()
+    };
 
+    if (existing) {
+      const updated = await Result.findByIdAndUpdate(existing._id, resultData, { new: true });
+      return res.status(200).json({ ...updated.toObject(), alreadySubmitted: true });
+    }
+
+    const result = await Result.create(resultData);
     res.status(201).json(result);
   } catch (err) {
     res.status(500).json({ message: err.message });
