@@ -2,7 +2,7 @@ const Violation = require('../models/Violation');
 
 exports.logViolation = async (req, res) => {
   try {
-    const { examId, type, details, snapshot } = req.body;
+    const { examId, type, details, snapshot, source, eventType, confidence } = req.body;
     const severityMap = {
       camera_blocked: 'high',
       no_face: 'medium',
@@ -10,14 +10,24 @@ exports.logViolation = async (req, res) => {
       tab_switch: 'medium',
       fullscreen_exit: 'low',
       movement_detected: 'low',
-      object_detected: 'high'
+      object_detected: 'high',
+      head_movement: 'low',
+      gaze_away: 'medium',
+      multiple_person_side: 'high',
+      phone_detected: 'high',
+      suspicious_object: 'high',
+      leaving_seat: 'high',
+      side_activity: 'low'
     };
     const violation = await Violation.create({
       studentId: req.user._id,
       examId,
       type,
+      eventType: eventType || type,
+      confidence: typeof confidence === 'number' ? confidence : undefined,
       details,
       snapshot,
+      source: source || 'unknown',
       severity: severityMap[type] || 'medium'
     });
     // Emit to socket

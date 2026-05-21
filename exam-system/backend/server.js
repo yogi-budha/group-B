@@ -3,6 +3,9 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
@@ -12,6 +15,12 @@ const resultRoutes = require('./routes/results');
 const violationRoutes = require('./routes/violations');
 const proctoringRoutes = require('./routes/proctoring');
 const userRoutes = require('./routes/users');
+const studentRoutes = require('./routes/students');
+const eventRoutes = require('./routes/events');
+const evidenceRoutes = require('./routes/evidence');
+const warningRoutes = require('./routes/warnings');
+const cameraLogRoutes = require('./routes/camera-logs');
+const examSessionRoutes = require('./routes/exam-sessions');
 
 const app = express();
 const server = http.createServer(app);
@@ -24,8 +33,51 @@ const io = new Server(server, {
 
 // Middleware
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:3000', credentials: true }));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+const startPythonSecondaryCameraService = () => {
+  const pythonExe = fs.existsSync(path.join(__dirname, '../.venv/Scripts/python.exe'))
+    ? path.join(__dirname, '../.venv/Scripts/python.exe')
+    : process.env.PYTHON_EXECUTABLE || 'python';
+  const scriptPath = path.join(__dirname, 'python', 'secondary_camera_service.py');
+
+  if (!fs.existsSync(scriptPath)) {
+    console.warn('Secondary camera Python service script not found:', scriptPath);
+    return null;
+  }
+
+  try {
+    const pyProcess = spawn(pythonExe, [scriptPath], {
+      cwd: path.dirname(scriptPath),
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    pyProcess.stdout.on('data', (data) => {
+      console.log(`[secondary-camera-service] ${data.toString().trim()}`);
+    });
+    pyProcess.stderr.on('data', (data) => {
+      console.error(`[secondary-camera-service] ${data.toString().trim()}`);
+    });
+    pyProcess.on('exit', (code, signal) => {
+      console.warn(`Secondary camera service exited with code=${code} signal=${signal}`);
+    });
+
+    process.on('exit', () => pyProcess.kill());
+    process.on('SIGINT', () => {
+      pyProcess.kill();
+      process.exit();
+    });
+
+    return pyProcess;
+  } catch (error) {
+    console.warn('Unable to start secondary camera Python service', error.message);
+    return null;
+  }
+};
+
+const secondaryCameraServiceProcess = startPythonSecondaryCameraService();
 
 // Make io accessible to routes
 app.use((req, res, next) => {
@@ -41,6 +93,12 @@ app.use('/api/results', resultRoutes);
 app.use('/api/violations', violationRoutes);
 app.use('/api/proctoring', proctoringRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/students', studentRoutes);
+app.use('/api/events', eventRoutes);
+app.use('/api/evidence', evidenceRoutes);
+app.use('/api/warnings', warningRoutes);
+app.use('/api/camera-logs', cameraLogRoutes);
+app.use('/api/exam-sessions', examSessionRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'OK', timestamp: new Date() }));
 

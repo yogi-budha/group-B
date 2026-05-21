@@ -67,6 +67,86 @@ export const violationAPI = {
 // Proctoring (real-time AI detection)
 export const proctoringAPI = {
   log: (data) => API.post('/proctoring/violation', data),
+  sendSecondaryCameraFrame: (data) => API.post('/proctoring/secondary-camera', data),
+};
+
+// Events
+export const eventAPI = {
+  log: (data) => API.post('/events', data),
+  getByExam: (examId) => API.get(`/events/exam/${examId}`),
+  getByStudent: (studentId) => API.get(`/events/student/${studentId}`),
+  getSuspicious: () => API.get('/events/suspicious/all'),
+  getStats: (params) => API.get('/events/stats/all', { params }),
+  getById: (id) => API.get(`/events/${id}`),
+  update: (id, data) => API.put(`/events/${id}`, data),
+  delete: (id) => API.delete(`/events/${id}`),
+};
+
+// Evidence
+export const evidenceAPI = {
+  create: (data) => API.post('/evidence', data),
+  getByViolation: (violationId) => API.get(`/evidence/violation/${violationId}`),
+  getByExam: (examId) => API.get(`/evidence/exam/${examId}`),
+  getByStudent: (studentId) => API.get(`/evidence/student/${studentId}`),
+  getStats: (params) => API.get('/evidence/stats/all', { params }),
+  getById: (id) => API.get(`/evidence/${id}`),
+  download: (id) => API.get(`/evidence/${id}/download`),
+  verify: (id, data) => API.post(`/evidence/${id}/verify`, data),
+  archive: (id) => API.post(`/evidence/${id}/archive`),
+  softDelete: (id) => API.post(`/evidence/${id}/soft-delete`),
+  delete: (id) => API.delete(`/evidence/${id}`),
+};
+
+// Warnings
+export const warningAPI = {
+  create: (data) => API.post('/warnings', data),
+  getByStudent: (studentId) => API.get(`/warnings/student/${studentId}`),
+  getByExam: (examId) => API.get(`/warnings/exam/${examId}`),
+  getStats: (params) => API.get('/warnings/stats/all', { params }),
+  getById: (id) => API.get(`/warnings/${id}`),
+  acknowledge: (id, data) => API.post(`/warnings/${id}/acknowledge`, data),
+  update: (id, data) => API.put(`/warnings/${id}`, data),
+  delete: (id) => API.delete(`/warnings/${id}`),
+};
+
+// Exam Sessions
+export const examSessionAPI = {
+  create: (data) => API.post('/exam-sessions', data),
+  getByStudent: (studentId) => API.get(`/exam-sessions/student/${studentId}`),
+  getByExam: (examId) => API.get(`/exam-sessions/exam/${examId}`),
+  getPendingReviews: () => API.get('/exam-sessions/pending/reviews'),
+  getStats: (params) => API.get('/exam-sessions/stats/all', { params }),
+  getById: (id) => API.get(`/exam-sessions/${id}`),
+  updateStatus: (id, data) => API.put(`/exam-sessions/${id}/status`, data),
+  updateViolations: (id, data) => API.put(`/exam-sessions/${id}/violations`, data),
+  flag: (id, data) => API.post(`/exam-sessions/${id}/flag`, data),
+  review: (id, data) => API.post(`/exam-sessions/${id}/review`, data),
+  delete: (id) => API.delete(`/exam-sessions/${id}`),
+};
+
+// Camera Logs
+export const cameraLogAPI = {
+  log: (data) => API.post('/camera-logs', data),
+  getBySession: (sessionId) => API.get(`/camera-logs/session/${sessionId}`),
+  getByExam: (examId) => API.get(`/camera-logs/exam/${examId}`),
+  getByStudent: (studentId) => API.get(`/camera-logs/student/${studentId}`),
+  getErrors: () => API.get('/camera-logs/errors/all'),
+  getQualityStats: (params) => API.get('/camera-logs/stats/quality', { params }),
+  getById: (id) => API.get(`/camera-logs/${id}`),
+  update: (id, data) => API.put(`/camera-logs/${id}`, data),
+  delete: (id) => API.delete(`/camera-logs/${id}`),
+};
+
+// Students
+export const studentAPI = {
+  create: (data) => API.post('/students', data),
+  getAll: (params) => API.get('/students', { params }),
+  getByUserId: (userId) => API.get(`/students/user/${userId}`),
+  getById: (id) => API.get(`/students/${id}`),
+  getStats: (id) => API.get(`/students/${id}/stats`),
+  update: (id, data) => API.put(`/students/${id}`, data),
+  addDevice: (id, data) => API.post(`/students/${id}/device`, data),
+  delete: (id) => API.delete(`/students/${id}`),
 };
 
 // Users (Admin)

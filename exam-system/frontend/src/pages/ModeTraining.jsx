@@ -45,6 +45,7 @@ export default function ModeTraining() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [exam, setExam] = useState(null);
+  const [stream, setStream] = useState(null);
   const [phase, setPhase] = useState('intro'); // intro | checking | done
   const [checks, setChecks] = useState({
     webcam: CHECK_STATES.pending,
@@ -64,7 +65,45 @@ export default function ModeTraining() {
     return () => { if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop()); };
   }, []);
 
+  useEffect(() => {
+    if (!stream || !videoRef.current) return;
+    const video = videoRef.current;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    video.muted = true;
+    video.playsInline = true;
+    const playPromise = video.play?.();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise.catch(() => {
+        // ignore autoplay failures; the video should still start when the user interacts
+      });
+    }
+  }, [stream]);
+
   const delay = ms => new Promise(r => setTimeout(r, ms));
+
+  const waitForVideoReady = async (video) => {
+    if (!video) return;
+    if (video.readyState >= 2) return;
+    await new Promise(resolve => {
+      const cleanup = () => {
+        video.removeEventListener('loadeddata', onReady);
+        video.removeEventListener('error', onReady);
+        clearTimeout(timeout);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const timeout = window.setTimeout(() => {
+        cleanup();
+        resolve();
+      }, 1500);
+      video.addEventListener('loadeddata', onReady);
+      video.addEventListener('error', onReady);
+    });
+  };
 
   const updateCheck = (key, status, detail) => {
     setChecks(c => ({ ...c, [key]: status }));
@@ -92,9 +131,12 @@ export default function ModeTraining() {
     updateCheck('microphone', CHECK_STATES.checking);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: true
+      });
       streamRef.current = stream;
-      if (videoRef.current) videoRef.current.srcObject = stream;
+      setStream(stream);
       updateCheck('webcam', CHECK_STATES.ok, 'Camera connected and streaming');
 
       const hasAudio = stream.getAudioTracks().some(t => t.enabled);
@@ -112,23 +154,29 @@ export default function ModeTraining() {
     try {
       const canvas = document.createElement('canvas');
       const video = videoRef.current;
-      canvas.width = video.videoWidth || 320;
-      canvas.height = video.videoHeight || 240;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const pixels = imageData.data;
-      let brightness = 0;
-      for (let i = 0; i < pixels.length; i += 4) {
-        brightness += (pixels[i] * 0.299 + pixels[i+1] * 0.587 + pixels[i+2] * 0.114);
-      }
-      brightness /= (pixels.length / 4);
-      if (brightness < 30) {
-        updateCheck('lighting', CHECK_STATES.fail, `Too dark (brightness: ${Math.round(brightness)})`);
-      } else if (brightness > 220) {
-        updateCheck('lighting', CHECK_STATES.warning, `Too bright (brightness: ${Math.round(brightness)})`);
+      await waitForVideoReady(video);
+      await delay(500);
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        updateCheck('lighting', CHECK_STATES.warning, 'Lighting analysis unavailable');
       } else {
-        updateCheck('lighting', CHECK_STATES.ok, `Good lighting (brightness: ${Math.round(brightness)})`);
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const pixels = imageData.data;
+        let brightness = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          brightness += (pixels[i] * 0.299 + pixels[i+1] * 0.587 + pixels[i+2] * 0.114);
+        }
+        brightness /= (pixels.length / 4);
+        if (brightness < 40) {
+          updateCheck('lighting', CHECK_STATES.warning, `Low light (brightness: ${Math.round(brightness)})`);
+        } else if (brightness > 220) {
+          updateCheck('lighting', CHECK_STATES.warning, `Too bright (brightness: ${Math.round(brightness)})`);
+        } else {
+          updateCheck('lighting', CHECK_STATES.ok, `Good lighting (brightness: ${Math.round(brightness)})`);
+        }
       }
     } catch {
       updateCheck('lighting', CHECK_STATES.warning, 'Could not analyze lighting');
@@ -146,17 +194,19 @@ export default function ModeTraining() {
     setPhase('done');
   };
 
+  const statusSummary = Object.values(checks);
+  const passCount = statusSummary.filter(s => s === CHECK_STATES.ok).length;
+  const warningCount = statusSummary.filter(s => s === CHECK_STATES.warning).length;
+  const totalChecks = 5;
+  const allPassed = statusSummary.every(s => s === CHECK_STATES.ok);
+  const canProceed = phase === 'done' && allPassed;
+
   const proceedToExam = () => {
     if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop());
     // Ensure we request fullscreen as part of the user gesture
     document.documentElement.requestFullscreen?.().catch(() => {});
     navigate(`/exam/${examId}`);
   };
-
-  const statusSummary = Object.values(checks);
-  const passCount = statusSummary.filter(s => s === CHECK_STATES.ok || s === CHECK_STATES.warning).length;
-  const totalChecks = 5;
-  const allPassed = statusSummary.every(s => s !== CHECK_STATES.fail);
 
   return (
     <div className="min-h-screen bg-surface-900 grid-bg flex items-center justify-center px-4 py-12">
@@ -179,7 +229,7 @@ export default function ModeTraining() {
           {/* Webcam preview */}
           <div className="md:col-span-2">
             <div className="glass-card overflow-hidden aspect-[3/4] relative">
-              {streamRef.current ? (
+              {stream ? (
                 <video ref={videoRef} autoPlay muted playsInline className="w-full h-full object-cover" />
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-surface-700">
@@ -189,7 +239,7 @@ export default function ModeTraining() {
                   </div>
                 </div>
               )}
-              {streamRef.current && (
+              {stream && (
                 <div className="absolute inset-0 pointer-events-none">
                   {/* Face detection overlay */}
                   <div className="absolute inset-6 border-2 border-cyan-500/30 rounded-lg" />
@@ -202,7 +252,6 @@ export default function ModeTraining() {
                 </div>
               )}
             </div>
-            <video ref={videoRef} autoPlay muted playsInline className="hidden" />
           </div>
 
           {/* Checks panel */}
@@ -219,15 +268,17 @@ export default function ModeTraining() {
                 <p className="text-slate-500 text-sm mb-6">Click below to run all pre-exam checks. Make sure your webcam and microphone are connected.</p>
               )}
 
-              <div className="mt-4">
-                <CheckRow label="Browser Compatibility" status={checks.browser} detail={checkDetails.browser} />
-                <CheckRow label="Webcam Access" status={checks.webcam} detail={checkDetails.webcam} />
+              <div className="space-y-3">
+                <CheckRow label="Browser" status={checks.browser} detail={checkDetails.browser} />
+                <CheckRow label="Camera" status={checks.webcam} detail={checkDetails.webcam} />
+                <CheckRow label="Face detection" status={checks.face} detail={checkDetails.face} />
                 <CheckRow label="Lighting Conditions" status={checks.lighting} detail={checkDetails.lighting} />
-                <CheckRow label="Face Detection" status={checks.face} detail={checkDetails.face} />
                 <CheckRow label="Microphone" status={checks.microphone} detail={checkDetails.microphone} />
               </div>
 
-              {/* Progress bar */}
+              {phase === 'done' && !allPassed && (
+                    <p className="text-amber-300 text-sm mb-6">Fix any failed checks before starting the exam. Warnings are ok, but failures are not recommended.</p>
+                  )}
               {phase === 'checking' && (
                 <div className="mt-4 h-1 bg-surface-700 rounded-full overflow-hidden">
                   <div className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 rounded-full transition-all duration-500"
@@ -238,14 +289,14 @@ export default function ModeTraining() {
               {phase === 'done' && (
                 <div className={`mt-5 p-4 rounded-lg border ${allPassed ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-red-500/10 border-red-500/30'}`}>
                   <p className={`font-semibold text-sm ${allPassed ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {allPassed ? '✓ All checks passed — You\'re ready!' : '✗ Some checks failed — You can still proceed (not recommended)'}
+                    {allPassed ? '✓ All checks passed — You\'re ready!' : warningCount > 0 ? '⚠ One or more warnings remain — please resolve them before continuing.' : '✗ Some checks failed — You can still proceed (not recommended)'}
                   </p>
-                  {!allPassed && (
+                  {(!allPassed || warningCount > 0) && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button onClick={runChecks} className="px-4 py-2 text-xs font-semibold text-cyan-400 border border-cyan-500/30 rounded-lg hover:bg-cyan-500/10 transition">
                         Retry checks
                       </button>
-                      <button onClick={proceedToExam} className="px-4 py-2 text-xs font-semibold text-red-400 border border-red-500/30 rounded-lg hover:bg-red-500/10 transition">
+                      <button onClick={proceedToExam} className={`px-4 py-2 text-xs font-semibold ${allPassed ? 'text-amber-400 border-amber-500/30 hover:bg-amber-500/10' : 'text-red-400 border-red-500/30 hover:bg-red-500/10'} rounded-lg transition`}>
                         Proceed anyway
                       </button>
                     </div>
@@ -259,7 +310,7 @@ export default function ModeTraining() {
                     {phase === 'done' ? '↺ Re-run Checks' : '▶ Start Checks'}
                   </button>
                 )}
-                {phase === 'done' && allPassed && (
+                {phase === 'done' && canProceed && (
                   <button onClick={proceedToExam} className="flex-1 btn-primary py-3 rounded-lg text-sm">
                     Start Exam →
                   </button>

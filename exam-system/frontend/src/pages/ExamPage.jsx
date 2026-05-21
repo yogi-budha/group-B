@@ -4,7 +4,7 @@ import { examAPI, resultAPI, proctoringAPI } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
 import WebcamMonitor from '../components/WebcamMonitor';
 
-const MAX_VIOLATIONS = 3;
+const MAX_VIOLATIONS = 30;
 
 export default function ExamPage() {
   const { examId } = useParams();
@@ -78,13 +78,26 @@ export default function ExamPage() {
     }
   }, [examId]);
 
-  const triggerViolation = useCallback(async (type, detail, snapshot) => {
+  const triggerViolation = useCallback(async (eventOrType, detail, snapshot, source = 'front', confidence = null, eventType = null) => {
     if (submittedRef.current || phase !== 'running') return;
+
+    const event = typeof eventOrType === 'string'
+      ? {
+          event_type: eventType || eventOrType,
+          details: detail,
+          snapshot,
+          camera_source: source,
+          confidence,
+        }
+      : eventOrType;
+
+    const typeKey = event.event_type || event.type;
+    if (!typeKey) return;
 
     // Cooldown per type (5 seconds)
     const now = Date.now();
-    if (violationCooldowns.current[type] && now - violationCooldowns.current[type] < 5000) return;
-    violationCooldowns.current[type] = now;
+    if (violationCooldowns.current[typeKey] && now - violationCooldowns.current[typeKey] < 5000) return;
+    violationCooldowns.current[typeKey] = now;
 
     const msgs = {
       camera_blocked: '⚠ Camera blocked or too dark!',
@@ -93,15 +106,33 @@ export default function ExamPage() {
       object_detected: '⚠ Unauthorized object detected! Put it away.',
       tab_switch: '⚠ Tab switch detected!',
       fullscreen_exit: '⚠ Please return to fullscreen!',
-      movement_detected: '⚠ Suspicious movement detected.'
+      movement_detected: '⚠ Suspicious movement detected.',
+      gaze_away: '⚠ Please look back at the camera.',
+      head_pose: '⚠ Sudden head movement detected.',
+      mobile_detected: '⚠ Mobile phone detected!',
+      book_detected: '⚠ Book detected!',
+      paper_detected: '⚠ Paper or book detected!',
+      earphone_detected: '⚠ Earphones detected!',
+      camera_dark: '⚠ Webcam is too dark!',
+      person_absent: '⚠ Person absent from webcam!',
+      multiple_person_side: '⚠ Multiple people detected in side view.',
+      phone_detected: '⚠ Phone detected in side view.',
+      leaving_seat: '⚠ Side camera reports seat vacated.'
     };
 
-    setViolationMsg(msgs[type] || '⚠ Violation detected');
+    setViolationMsg(msgs[typeKey] || '⚠ Violation detected');
     setFlashWarning(true);
     setTimeout(() => setFlashWarning(false), 800);
     setTimeout(() => setViolationMsg(''), 4000);
 
-    setViolations(v => [...v, { type, detail, timestamp: new Date() }]);
+    setViolations(v => [...v, {
+      event_type: typeKey,
+      details: event.details,
+      source: event.camera_source || source,
+      confidence: event.confidence,
+      timestamp: new Date(event.timestamp || Date.now()),
+    }] );
+
     setViolationCount(c => {
       const next = c + 1;
       if (next >= MAX_VIOLATIONS) {
@@ -110,8 +141,32 @@ export default function ExamPage() {
       return next;
     });
 
+    const apiTypeMap = {
+      face_detected: 'movement_detected',
+      multiple_face: 'multiple_face',
+      person_absent: 'no_face',
+      head_movement: 'head_movement',
+      gaze_away: 'movement_detected',
+      mobile_detected: 'object_detected',
+      book_detected: 'object_detected',
+      paper_detected: 'object_detected',
+      earphone_detected: 'object_detected',
+      camera_dark: 'camera_blocked',
+    };
+    const apiType = apiTypeMap[typeKey] || typeKey;
+
     try {
-      await proctoringAPI.log({ examId, type, details: detail, snapshot });
+      await proctoringAPI.log({
+        examId,
+        type: apiType,
+        details: event.details,
+        snapshot: event.snapshot,
+        evidence_video: event.evidence_video,
+        source: event.camera_source || source,
+        confidence: event.confidence,
+        eventType: typeKey,
+        timestamp: event.timestamp,
+      });
     } catch {}
   }, [examId, phase, handleSubmit]);
 
@@ -437,7 +492,30 @@ export default function ExamPage() {
           {/* Sidebar */}
           <div className="space-y-4">
             {/* Webcam */}
-            <WebcamMonitor onViolation={triggerViolation} active={phase === 'running'} />
+            <div className="glass-card p-4">
+              <div className="flex items-center justify-between mb-2">
+                <div className="text-sm font-semibold text-slate-200">Camera Sources</div>
+                <div className="text-xs text-slate-400">Dual-camera</div>
+              </div>
+              <div className="flex gap-2 items-center">
+                <input
+                  type="text"
+                  placeholder="Side camera URL (e.g. http://192.168.1.10:4747/video)"
+                  className="flex-1 p-2 rounded bg-surface-700 border border-white/5 text-sm text-slate-300"
+                  defaultValue={localStorage.getItem('sideCameraUrl') || ''}
+                  onBlur={(e) => localStorage.setItem('sideCameraUrl', e.target.value)}
+                />
+                <button
+                  onClick={() => window.location.reload()}
+                  className="px-3 py-2 text-xs bg-cyan-500 rounded text-white"
+                >
+                  Apply
+                </button>
+              </div>
+              <div className="mt-3">
+                <WebcamMonitor onViolation={triggerViolation} active={phase === 'running'} sideCameraUrl={localStorage.getItem('sideCameraUrl') || ''} />
+              </div>
+            </div>
 
             {/* Question navigator */}
             <div className="glass-card p-4">

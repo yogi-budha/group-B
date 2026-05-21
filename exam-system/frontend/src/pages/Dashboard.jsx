@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { examAPI, resultAPI, violationAPI, userAPI, questionAPI } from '../services/api';
+import TeacherLiveMonitoring from '../components/TeacherLiveMonitoring';
+import TeacherStudentList from '../components/TeacherStudentList';
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer,
   BarChart, Bar, PieChart, Pie, Cell, Legend
@@ -16,6 +18,8 @@ const Sidebar = ({ role, active, setActive, onLogout }) => {
   ];
   const teacherNav = [
     { id: 'overview', label: 'Overview', icon: '◈' },
+    { id: 'live-monitoring', label: 'Live Monitoring', icon: '📡' },
+    { id: 'student-list', label: 'Student List', icon: '👥' },
     { id: 'create-exam', label: 'Create Exam', icon: '✚' },
     { id: 'manage-exams', label: 'Manage Exams', icon: '📋' },
     { id: 'results', label: 'Student Results', icon: '📊' },
@@ -828,6 +832,15 @@ export default function Dashboard() {
     if (loading) return <div className="flex items-center justify-center h-64"><div className="w-8 h-8 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" /></div>;
     switch (active) {
       case 'overview': return renderOverview();
+      case 'live-monitoring': return user.role === 'teacher' ? <TeacherLiveMonitoring /> : null;
+      case 'student-list': return user.role === 'teacher' ? (
+        <TeacherStudentList 
+          sessions={data.sessions || []}
+          violations={data.violations || []}
+          onSelectStudent={() => {}}
+          selectedStudentId={null}
+        />
+      ) : null;
       case 'exams': return <StudentExams exams={data.exams} />;
       case 'results': return <StudentResults results={data.results} />;
       case 'create-exam': return <CreateExam onCreated={loadData} />;
