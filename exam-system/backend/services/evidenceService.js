@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const Evidence = require('../models/Evidence');
 
 const EVIDENCE_ROOT = path.join(__dirname, '..', 'evidence');
 const IMAGE_DIR = path.join(EVIDENCE_ROOT, 'images');
@@ -70,11 +71,52 @@ const saveEvidenceVideo = async ({ base64Video, eventType, examId, userId }) => 
 const saveEvidence = async ({ eventType, examId, userId, snapshot, video }) => {
   const imagePath = await saveEvidenceImage({ base64Image: snapshot, eventType, examId, userId });
   const videoPath = await saveEvidenceVideo({ base64Video: video, eventType, examId, userId });
+  const evidenceTimestamp = new Date();
+
+  const relativeImagePath = imagePath ? path.relative(path.join(__dirname, '..'), imagePath) : null;
+  const relativeVideoPath = videoPath ? path.relative(path.join(__dirname, '..'), videoPath) : null;
+
+  const filePath = relativeImagePath || relativeVideoPath;
+  if (!filePath) {
+    return {
+      evidenceImagePath: null,
+      evidenceVideoPath: null,
+      evidenceTimestamp,
+    };
+  }
+
+  let fileSize = 0;
+  try {
+    const absolutePath = imagePath || videoPath;
+    const stats = await fs.promises.stat(absolutePath);
+    fileSize = stats.size;
+  } catch (_) {
+    fileSize = 0;
+  }
+
+  const evidenceType = relativeImagePath ? 'screenshot' : 'video_clip';
+  const mimeType = relativeImagePath ? getMimeType(snapshot) : getMimeType(video);
+
+  const evidenceRecord = await Evidence.create({
+    studentId: userId,
+    examId,
+    eventType,
+    evidenceType,
+    filePath,
+    fileSize,
+    mimeType,
+    cameraSource: 'unknown',
+    description: `Auto-saved evidence for ${eventType}`,
+    capturedAt: evidenceTimestamp,
+  });
+
+  console.log('[EVIDENCE_SERVICE] Saved evidence record:', evidenceRecord._id.toString());
 
   return {
-    evidenceImagePath: imagePath ? path.relative(path.join(__dirname, '..'), imagePath) : null,
-    evidenceVideoPath: videoPath ? path.relative(path.join(__dirname, '..'), videoPath) : null,
-    evidenceTimestamp: new Date(),
+    evidenceImagePath: relativeImagePath,
+    evidenceVideoPath: relativeVideoPath,
+    evidenceTimestamp,
+    evidenceRecord,
   };
 };
 

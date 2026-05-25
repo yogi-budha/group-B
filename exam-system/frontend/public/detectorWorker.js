@@ -1,6 +1,8 @@
 // Detector worker (served from public so we can import TF via importScripts)
 let model = null;
 let ready = false;
+const MAX_DETECT_WIDTH = 320;
+const MAX_DETECT_HEIGHT = 240;
 
 self.onmessage = async (e) => {
   const msg = e.data;
@@ -32,17 +34,17 @@ self.onmessage = async (e) => {
     }
 
     try {
-      // Draw to an OffscreenCanvas and run detection
-      const w = imageBitmap.width || 640;
-      const h = imageBitmap.height || 480;
+      const sourceW = imageBitmap.width || 640;
+      const sourceH = imageBitmap.height || 480;
+      const scale = Math.min(1, MAX_DETECT_WIDTH / sourceW, MAX_DETECT_HEIGHT / sourceH);
+      const w = Math.max(1, Math.round(sourceW * scale));
+      const h = Math.max(1, Math.round(sourceH * scale));
       const canvas = new OffscreenCanvas(w, h);
       const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'medium';
       ctx.drawImage(imageBitmap, 0, 0, w, h);
-      // Run detection on the canvas
       const predictions = await model.detect(canvas);
-      // Close the bitmap to free memory
       try { imageBitmap.close(); } catch (e) {}
-      // Echo back meta if provided so the main thread can route results
       self.postMessage({ type: 'result', predictions, meta: msg.meta || null });
     } catch (err) {
       self.postMessage({ type: 'error', message: err?.message || String(err) });

@@ -4,11 +4,11 @@
 @tailwind utilities;
 
 :root {
-  --color-bg: #0a0f1e;
-  --color-surface: #0d1425;
-  --color-border: rgba(6, 182, 212, 0.15);
-  --color-cyan: #06b6d4;
-  --color-accent: #8b5cf6;
+  --color-bg: #ffffff;
+  --color-surface: #f8fafc;
+  --color-border: rgba(148, 163, 184, 0.3);
+  --color-cyan: #0ea5e9;
+  --color-accent: #6366f1;
 }
 
 * {
@@ -17,71 +17,63 @@
 
 body {
   background-color: var(--color-bg);
-  color: #e2e8f0;
+  color: #0f172a;
   font-family: 'Sora', sans-serif;
   margin: 0;
   padding: 0;
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
+  width: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0d1425;
+  background: #f8fafc;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
+  background: #cbd5e1;
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #06b6d4;
+  background: #94a3b8;
 }
 
-/* Glassmorphism card */
 .glass-card {
-  background: rgba(13, 20, 37, 0.8);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(6, 182, 212, 0.12);
-  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
 }
 
-/* Grid background */
 .grid-bg {
-  background-image:
-    linear-gradient(rgba(6, 182, 212, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(6, 182, 212, 0.03) 1px, transparent 1px);
-  background-size: 40px 40px;
+  background-image: none;
 }
 
-/* Neon glow button */
 .btn-primary {
-  background: linear-gradient(135deg, #06b6d4, #0284c7);
+  background: var(--color-cyan);
   color: white;
   border: none;
-  padding: 10px 24px;
-  border-radius: 8px;
+  padding: 12px 24px;
+  border-radius: 12px;
   font-weight: 600;
   font-family: 'Sora', sans-serif;
   cursor: pointer;
-  transition: all 0.2s;
-  box-shadow: 0 0 20px rgba(6, 182, 212, 0.3);
+  transition: background-color 0.2s ease, transform 0.2s ease;
 }
 
 .btn-primary:hover {
-  box-shadow: 0 0 35px rgba(6, 182, 212, 0.6);
+  background: #0284c7;
   transform: translateY(-1px);
 }
 
 .btn-primary:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
   transform: none;
 }
 
-/* Status indicator */
 .status-dot {
   width: 8px;
   height: 8px;
@@ -91,52 +83,44 @@ body {
 
 .status-dot.active {
   background: #10b981;
-  box-shadow: 0 0 8px #10b981;
   animation: pulse 2s infinite;
 }
 
 .status-dot.warning {
   background: #f59e0b;
-  box-shadow: 0 0 8px #f59e0b;
 }
 
 .status-dot.error {
   background: #ef4444;
-  box-shadow: 0 0 8px #ef4444;
 }
 
-/* Exam focused mode */
 .exam-mode {
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* Hide scrollbar for exam mode */
 .no-scroll::-webkit-scrollbar {
   display: none;
 }
 
-/* Scanner line animation */
 .scanner-line {
   position: absolute;
   width: 100%;
   height: 2px;
-  background: linear-gradient(90deg, transparent, #06b6d4, transparent);
+  background: linear-gradient(90deg, transparent, rgba(14, 165, 233, 0.8), transparent);
   animation: scan 2s linear infinite;
   pointer-events: none;
 }
 
-/* Violation flash */
 .violation-flash {
   animation: violationFlash 0.5s ease;
 }
 
 @keyframes violationFlash {
   0%, 100% { background: transparent; }
-  50% { background: rgba(239, 68, 68, 0.15); }
+  50% { background: rgba(239, 68, 68, 0.1); }
 }
 
-/* Timer pulse when low */
 .timer-critical {
   animation: timerPulse 1s ease-in-out infinite;
   color: #ef4444 !important;
@@ -147,7 +131,35 @@ body {
   50% { opacity: 0.6; }
 }
 
-/* Checkbox custom */
 input[type="radio"]:checked + label {
-  color: #06b6d4;
+  color: #0ea5e9;
 }
+
+/* Simplified light-theme utility overrides */
+:root {
+  --text-primary: #0f172a;
+  --text-secondary: #6b7280;
+}
+
+/* Treat existing .text-white usages as primary dark text on light background */
+.text-white { color: var(--text-primary) !important; }
+.text-slate-400, .text-slate-500, .text-slate-300, .text-slate-600 { color: var(--text-secondary) !important; }
+
+/* Reduce shadows and glass effects used across the UI */
+.glass-card { box-shadow: none !important; background: #ffffff !important; border-color: rgba(148,163,184,0.15) !important; }
+.shadow, .shadow-lg, .shadow-xl { box-shadow: none !important; }
+.backdrop-blur { backdrop-filter: none !important; }
+
+/* Minimize gradients and loud backgrounds used on some buttons */
+.bg-gradient-to-br, .from-cyan-500, .to-blue-600, .bg-cyan-500, .bg-cyan-600 { background-image: none !important; }
+
+/* Ensure surface classes render light backgrounds (tailwind config updated) */
+.bg-surface-900, .bg-surface-800, .bg-surface-700, .bg-surface-600 { background-color: var(--color-surface) !important; }
+
+/* Make interactive text and icons readable */
+.text-slate-100 { color: var(--text-primary) !important; }
+
+/* Map common dark slate/bg utilities to light surfaces for consistency */
+.bg-slate-700, .bg-slate-800, .bg-slate-900, .bg-black { background-color: var(--color-surface) !important; color: var(--text-primary) !important; }
+.text-white/90, .text-white/70 { color: var(--text-secondary) !important; }
+

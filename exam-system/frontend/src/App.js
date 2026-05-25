@@ -8,15 +8,16 @@ import Dashboard from './pages/Dashboard';
 import ModeTraining from './pages/ModeTraining';
 import ExamPage from './pages/ExamPage';
 import ResultPage from './pages/ResultPage';
+import PhoneCameraPage from './pages/PhoneCameraPage';
 import './index.css';
 
 const ProtectedRoute = ({ children, roles }) => {
   const { user, loading } = useAuth();
   if (loading) return (
-    <div className="min-h-screen bg-surface-900 flex items-center justify-center">
+    <div className="min-h-screen bg-white flex items-center justify-center">
       <div className="flex flex-col items-center gap-4">
-        <div className="w-12 h-12 border-2 border-accent-cyan border-t-transparent rounded-full animate-spin" />
-        <p className="text-slate-400 text-sm">Authenticating...</p>
+        <div className="w-12 h-12 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" />
+        <p className="text-slate-600 text-sm">Authenticating...</p>
       </div>
     </div>
   );
@@ -40,6 +41,7 @@ function App() {
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
           <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
+          <Route path="/phone-camera" element={<ProtectedRoute roles={['student']}><PhoneCameraPage /></ProtectedRoute>} />
           <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
           <Route path="/exam/:examId/train" element={<ProtectedRoute roles={['student']}><ModeTraining /></ProtectedRoute>} />
           <Route path="/exam/:examId" element={<ProtectedRoute roles={['student']}><ExamPage /></ProtectedRoute>} />

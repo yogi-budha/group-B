@@ -2,6 +2,7 @@ const Event = require('../models/Event');
 
 exports.logEvent = async (req, res) => {
   try {
+    console.log('[EVENT] logEvent payload:', req.body);
     const { studentId, examId, eventType, category, cameraSource, confidence, severity, details, metadata, isSuspicious } = req.body;
     const event = await Event.create({
       studentId,
@@ -14,10 +15,13 @@ exports.logEvent = async (req, res) => {
       isSuspicious: isSuspicious || false,
       details,
       metadata,
+      timestamp: new Date(),
       processedAt: new Date(),
     });
+    console.log('[EVENT] Created event:', event._id.toString());
     res.status(201).json(event);
   } catch (err) {
+    console.error('[EVENT] logEvent error:', err.message);
     res.status(400).json({ message: err.message });
   }
 };

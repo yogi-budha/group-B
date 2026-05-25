@@ -1,8 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { examAPI, resultAPI, proctoringAPI } from '../services/api';
+import { examAPI, resultAPI, proctoringAPI, examSessionAPI } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
+import { useSocket } from '../hooks/useSocket';
+import { requestCameraPermission } from '../utils/cameraPermissions';
 import WebcamMonitor from '../components/WebcamMonitor';
+import SideCameraStream from '../components/SideCameraStream';
+import MobileWebRTCCapture from '../components/MobileWebRTCCapture';
+import { socketService } from '../services/socketService';
 
 const MAX_VIOLATIONS = 30;
 
@@ -28,11 +33,22 @@ export default function ExamPage() {
   const [result, setResult] = useState(null);
   const [submitMessage, setSubmitMessage] = useState('');
   const [submitError, setSubmitError] = useState(false);
+  const [cameraPermissionDenied, setCameraPermissionDenied] = useState(false);
+  const [permissionLoading, setPermissionLoading] = useState(false);
+  const [sessionStarting, setSessionStarting] = useState(false);
+  const [sessionError, setSessionError] = useState(null);
+  const [sessionId, setSessionId] = useState(null);
+  const [showPhoneCameraModal, setShowPhoneCameraModal] = useState(false);
+  // ✅ NEW: Track side camera status for backend session state
+  const [sideCameraActive, setSideCameraActive] = useState(false);
   const questionsRef = useRef([]);
 
   const startTimeRef = useRef(Date.now());
   const violationCooldowns = useRef({});
   const submittedRef = useRef(false);
+  const socketRef = useRef(null);
+  // ✅ NEW: Prevent duplicate updates to backend
+  const sideCameraUpdateRef = useRef(null);
 
   const handleSubmit = useCallback(async (auto = false) => {
     if (submittedRef.current) return;
@@ -117,7 +133,9 @@ export default function ExamPage() {
       person_absent: '⚠ Person absent from webcam!',
       multiple_person_side: '⚠ Multiple people detected in side view.',
       phone_detected: '⚠ Phone detected in side view.',
-      leaving_seat: '⚠ Side camera reports seat vacated.'
+      leaving_seat: '⚠ Side camera reports seat vacated.',
+      new_tab_attempt: '⚠ New tab/window attempt detected!',
+      window_switch: '⚠ Window switch detected!',
     };
 
     setViolationMsg(msgs[typeKey] || '⚠ Violation detected');
@@ -152,6 +170,8 @@ export default function ExamPage() {
       paper_detected: 'object_detected',
       earphone_detected: 'object_detected',
       camera_dark: 'camera_blocked',
+      new_tab_attempt: 'browser_activity',
+      window_switch: 'browser_activity',
     };
     const apiType = apiTypeMap[typeKey] || typeKey;
 
@@ -170,6 +190,61 @@ export default function ExamPage() {
     } catch {}
   }, [examId, phase, handleSubmit]);
 
+  // ✅ NEW: Handle side camera connection/disconnection
+  // This callback is triggered when the side camera's first frame loads successfully
+  // or when it fails/disconnects. We then update the backend session state.
+  const handleSideCameraConnection = useCallback(async (cameraUrl) => {
+    // Safety check: session must be started
+    if (!sessionId) {
+      console.warn('[SIDE_CAMERA] Session not yet started, cannot update camera status');
+      return;
+    }
+
+    // Track whether camera is active (connected with stream URL) or not (null/disconnected)
+    const isConnected = !!cameraUrl;
+    
+    // Prevent duplicate updates - only update if status changed
+    if (sideCameraUpdateRef.current === isConnected) {
+      return;
+    }
+    sideCameraUpdateRef.current = isConnected;
+    
+    // Update local state
+    setSideCameraActive(isConnected);
+    
+    console.log(`[SIDE_CAMERA] ${isConnected ? '✅ CONNECTED' : '❌ DISCONNECTED'}`, cameraUrl);
+
+    try {
+      // Update backend session state with current camera status
+      // This ensures exam session records which cameras are active
+      const response = await examSessionAPI.updateSession(sessionId, {
+        sideCameraActive: isConnected,
+        sideCameraUrl: cameraUrl || undefined,  // Store URL when connected
+        sideCameraConnectedAt: isConnected ? new Date().toISOString() : undefined,
+      });
+      
+      console.log('[SIDE_CAMERA] Backend updated:', {
+        sessionId,
+        sideCameraActive: isConnected,
+        sideCameraUrl: cameraUrl,
+      });
+      
+      // Emit socket event to notify teacher dashboard of camera status change
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('side-camera-status', {
+          sessionId,
+          sideCameraActive: isConnected,
+          studentId: localStorage.getItem('user') ? JSON.parse(localStorage.getItem('user'))._id : null,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      console.error('[SIDE_CAMERA] Failed to update backend:', err);
+      // Reset the update tracker on error so we can retry
+      sideCameraUpdateRef.current = null;
+    }
+  }, [sessionId]);
+
   // Prevent right click and copy-paste
   useEffect(() => {
     const prevent = e => e.preventDefault();
@@ -183,14 +258,278 @@ export default function ExamPage() {
     };
   }, []);
 
-  // Fullscreen helper
+  // Detect new tab/window opening and keyboard shortcuts
+  useEffect(() => {
+    if (phase !== 'running') return;
+
+    // Override window.open to detect attempts to open new windows
+    const originalOpen = window.open;
+    window.open = function(...args) {
+      triggerViolation('new_tab_attempt', 'Attempt to open new tab/window detected').catch(() => {});
+      return null; // Block the window.open
+    };
+
+    // Detect keyboard shortcuts for opening new tabs/windows
+    const onKeyDown = (e) => {
+      if (phase !== 'running') return;
+      
+      // Ctrl+T (new tab), Ctrl+N (new window), Ctrl+W (close tab)
+      if ((e.ctrlKey || e.metaKey) && (e.key === 't' || e.key === 'n' || e.key === 'w')) {
+        e.preventDefault();
+        triggerViolation('new_tab_attempt', `Tab operation detected: ${e.key.toUpperCase()}`).catch(() => {});
+      }
+      // Alt+Tab (switch window)
+      if ((e.altKey && e.key === 'Tab') || (e.metaKey && e.key === 'Tab')) {
+        e.preventDefault();
+        triggerViolation('window_switch', 'Window/app switch attempt detected').catch(() => {});
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      window.open = originalOpen; // Restore original window.open
+    };
+  }, [phase, triggerViolation]);
   const enterFullscreen = useCallback(() => {
     document.documentElement.requestFullscreen?.()
       .then(() => setIsFullscreen(true))
       .catch(() => {});
   }, []);
 
-  // Load exam
+  const handleRetryPermission = useCallback(async () => {
+    setPermissionLoading(true);
+    try {
+      const granted = await requestCameraPermission();
+      if (granted) {
+        setCameraPermissionDenied(false);
+      } else {
+        setCameraPermissionDenied(true);
+      }
+    } catch (err) {
+      console.error('Retry permission error:', err);
+      setCameraPermissionDenied(true);
+    } finally {
+      setPermissionLoading(false);
+    }
+  }, []);
+
+  // Initialize exam session and start monitoring
+  const handleStartExam = useCallback(async () => {
+    setSessionStarting(true);
+    setSessionError(null);
+
+    try {
+      console.log('[EXAM_START] ========== Starting Exam Session ==========');
+      console.log('[EXAM_START] Timestamp:', new Date().toISOString());
+      
+      // Step 1: Validate user session
+      console.log('[EXAM_START] Step 1: Validating user session...');
+      const storedUser = localStorage.getItem('user');
+      if (!storedUser) {
+        const errorMsg = 'Authentication failed: User session lost. Please login again.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+
+      let user;
+      try {
+        user = JSON.parse(storedUser);
+      } catch (parseErr) {
+        const errorMsg = 'Authentication failed: Invalid user session data.';
+        console.error('[EXAM_START] ❌', errorMsg, parseErr.message);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+
+      const student = user._id;
+      if (!student) {
+        const errorMsg = 'Authentication failed: User ID not found. Please login again.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+      console.log('[EXAM_START] ✓ User validated. Student ID:', student);
+
+      // Step 2: Validate exam data
+      console.log('[EXAM_START] Step 2: Validating exam data...');
+      if (!examId) {
+        const errorMsg = 'Session creation failed: Exam ID missing. Please try again.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+      if (!exam) {
+        const errorMsg = 'Session creation failed: Exam data not loaded. Please refresh the page.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+      if (!questions || questions.length === 0) {
+        const errorMsg = 'Session creation failed: No questions found in exam. Please contact support.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+      console.log('[EXAM_START] ✓ Exam validated:', exam.title, `(${questions.length} questions)`);
+
+      // Step 3: Validate camera/webcam access (optional but recommended)
+      console.log('[EXAM_START] Step 3: Checking webcam availability...');
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        stream.getTracks().forEach(track => track.stop());
+        console.log('[EXAM_START] ✓ Webcam is accessible');
+      } catch (cameraErr) {
+        console.warn('[EXAM_START] ⚠ Webcam check failed:', cameraErr.message);
+        console.warn('[EXAM_START] Continuing - user may enable camera during exam');
+      }
+
+      // Step 4: Create exam session in backend
+      console.log('[EXAM_START] Step 4: Creating exam session on backend...');
+      console.log('[EXAM_START] Request payload:', {
+        studentId: student,
+        examId,
+        startTime: new Date().toISOString(),
+        ipAddress: 'client',
+        deviceId: localStorage.getItem('deviceId') || `device-${Date.now()}`,
+      });
+
+      const sessionResponse = await examSessionAPI.create({
+        studentId: student,
+        examId,
+        startTime: new Date(),
+        ipAddress: 'client',
+        userAgent: navigator.userAgent,
+        deviceId: localStorage.getItem('deviceId') || `device-${Date.now()}`,
+      });
+      
+      console.log('[EXAM_START] ✓ API Response status:', sessionResponse.status);
+      console.log('[EXAM_START] ✓ Response data:', {
+        sessionId: sessionResponse.data._id,
+        status: sessionResponse.data.sessionStatus,
+      });
+
+      const newSessionId = sessionResponse.data._id;
+      
+      if (!newSessionId) {
+        const errorMsg = 'Session creation failed: No session ID returned from server. Please try again.';
+        console.error('[EXAM_START] ❌', errorMsg);
+        setSessionError(errorMsg);
+        setSessionStarting(false);
+        return;
+      }
+
+      console.log('[EXAM_START] ✓ Session created successfully:', newSessionId);
+      
+      // Step 5: Store session data
+      console.log('[EXAM_START] Step 5: Storing session data...');
+      setSessionId(newSessionId);
+      startTimeRef.current = Date.now();
+      console.log('[EXAM_START] ✓ Session data stored locally');
+
+      // Step 6: Initialize monitoring
+      console.log('[EXAM_START] Step 6: Initializing monitoring...');
+      if (socketRef.current) {
+        socketRef.current.emit('exam-started', {
+          examId,
+          studentId: student,
+          sessionId: newSessionId,
+          timestamp: new Date().toISOString(),
+        });
+        console.log('[EXAM_START] ✓ Socket event emitted');
+      }
+
+      // Step 7: Enter fullscreen
+      console.log('[EXAM_START] Step 7: Requesting fullscreen...');
+      try {
+        await document.documentElement.requestFullscreen?.();
+        setIsFullscreen(true);
+        console.log('[EXAM_START] ✓ Fullscreen enabled');
+      } catch (fsErr) {
+        console.warn('[EXAM_START] ⚠ Fullscreen request denied:', fsErr.message);
+        console.warn('[EXAM_START] Continuing without fullscreen');
+      }
+
+      // Step 8: Start exam
+      console.log('[EXAM_START] Step 8: Starting exam (setting phase to running)...');
+      setPhase('running');
+      setSessionStarting(false);
+      console.log('[EXAM_START] ========== Exam Started Successfully ==========');
+      
+    } catch (err) {
+      console.error('[EXAM_START] ========== Exam Start FAILED ==========');
+      console.error('[EXAM_START] Error type:', err?.constructor?.name);
+      console.error('[EXAM_START] Error message:', err?.message);
+      console.error('[EXAM_START] Error code:', err?.code);
+      console.error('[EXAM_START] Full error:', err);
+      
+      // Classify error and provide specific message
+      let userFacingError = 'Failed to start exam session. Please try again.';
+      
+      if (err.response) {
+        const status = err.response.status;
+        const data = err.response.data;
+        
+        console.error('[EXAM_START] Network error - HTTP', status);
+        console.error('[EXAM_START] Response body:', data);
+        
+        if (status === 401) {
+          userFacingError = 'Authentication failed: Your session has expired. Please login again.';
+        } else if (status === 403) {
+          userFacingError = 'Authentication failed: You do not have permission to take this exam.';
+        } else if (status === 404) {
+          userFacingError = 'Session creation failed: Exam or student record not found. Please contact support.';
+        } else if (status === 400) {
+          userFacingError = `Session creation failed: ${data?.message || 'Invalid request data.'}`;
+        } else if (status === 500) {
+          userFacingError = 'Server error: Could not create exam session. Please try again later.';
+        } else if (status >= 500) {
+          userFacingError = 'Server error: The exam service is temporarily unavailable. Please try again later.';
+        } else {
+          userFacingError = `Server error (${status}): ${data?.message || 'Please try again.'}`;
+        }
+      } else if (err.request) {
+        console.error('[EXAM_START] Network error - No response from server');
+        userFacingError = 'Network error: Could not reach the server. Please check your internet connection.';
+      } else if (err.message?.includes('camera') || err.message?.includes('permission')) {
+        console.error('[EXAM_START] Camera permission error');
+        userFacingError = 'Camera unavailable: Could not access webcam. Please grant camera permission and try again.';
+      }
+      
+      console.error('[EXAM_START] User-facing error:', userFacingError);
+      setSessionError(userFacingError);
+      setSessionStarting(false);
+    }
+  }, [examId, exam, questions]);
+
+  // Auto-request camera permission when exam loads
+  useEffect(() => {
+    if (phase !== 'running') return;
+
+    const requestPermission = async () => {
+      try {
+        const granted = await requestCameraPermission();
+        if (!granted) {
+          setCameraPermissionDenied(true);
+        }
+      } catch (err) {
+        console.warn('Auto-permission request error:', err);
+        setCameraPermissionDenied(true);
+      }
+    };
+
+    requestPermission();
+  }, [phase]);
+
+  // Load exam (but don't start it yet)
   useEffect(() => {
     examAPI.getWithQuestions(examId)
       .then(r => {
@@ -199,13 +538,125 @@ export default function ExamPage() {
         questionsRef.current = r.data.questions;
         setTimeLeft(r.data.exam.duration * 60);
         setLoading(false);
-        setPhase('running');
-
-        // attempt to go full-screen when exam starts (user gesture may be needed)
-        enterFullscreen();
+        setPhase('ready'); // 'loading' -> 'ready' (waiting for Start Exam) -> 'running'
       })
       .catch(() => navigate('/dashboard'));
-  }, [examId, navigate, enterFullscreen]);
+  }, [examId, navigate]);
+
+  useEffect(() => {
+    const storedUser = localStorage.getItem('user');
+    if (!examId || !storedUser) return;
+
+    const user = JSON.parse(storedUser);
+    if (!user?._id) return;
+
+    // ✅ Initialize centralized Socket.IO connection
+    // Uses singleton pattern - prevents duplicate connections
+    // Auto-reconnects on disconnect with exponential backoff
+    const token = localStorage.getItem('token');
+    
+    (async () => {
+      try {
+        // Note: useSocket hook handles connection setup in ExamPage component
+        // This entire useEffect will be replaced with useSocket hook pattern
+      } catch (error) {
+        console.error('[EXAM_PAGE] Socket setup error:', error);
+      }
+    })();
+
+  }, [examId]);
+
+  // ✅ Setup centralized Socket.IO connection with useSocket hook
+  const token = localStorage.getItem('token');
+  const storedUser = localStorage.getItem('user');
+  const user = storedUser ? JSON.parse(storedUser) : null;
+  const { emit, on, joinRoom, isConnected } = useSocket(token, user?._id);
+
+  // ✅ Setup socket event listeners when socket connects
+  // Listen for exam session acknowledgment from teacher
+  useEffect(() => {
+    if (!isConnected) return;
+
+    // ✅ Listen for exam-started-ack: Teacher started the exam, server returns sessionId
+    const cleanupAck = on('exam-started-ack', (payload) => {
+      if (payload?.sessionId) {
+        console.log('[EXAM_PAGE] Received exam start ack, sessionId:', payload.sessionId);
+        setSessionId(payload.sessionId);
+      }
+    });
+
+    // ✅ Listen for session-ended: Teacher ended exam or student eliminated
+    const cleanupEnded = on('session-ended', (payload) => {
+      // Prevent duplicate submission if already submitted
+      if (submittedRef.current) return;
+      if (!payload || payload.studentId !== user?._id) return;
+      if (payload.examId !== examId) return;
+
+      submittedRef.current = true;
+      setPhase('submitted');
+      setResult({
+        autoSubmitted: true,
+        alreadySubmitted: false,
+        submittedAt: payload.timestamp || new Date().toISOString(),
+      });
+      setSubmitMessage(
+        payload.endType === 'eliminated'
+          ? 'Exam ended by teacher: eliminated.'
+          : 'Exam session terminated by teacher.'
+      );
+      if (document.fullscreenElement) document.exitFullscreen?.();
+    });
+
+    // ✅ Listen for exam-ended event from backend
+    const cleanupExamEnded = on('exam-ended', (payload) => {
+      console.log('[EXAM_PAGE] Exam ended event received:', payload);
+      if (payload?.examId === examId && !submittedRef.current) {
+        submittedRef.current = true;
+        setPhase('submitted');
+        setResult({
+          autoSubmitted: true,
+          alreadySubmitted: false,
+          submittedAt: payload.timestamp || new Date().toISOString(),
+        });
+        setSubmitMessage('Exam ended by system.');
+      }
+    });
+
+    // ✅ Listen for violations detected by teacher dashboard
+    const cleanupViolation = on('violation-detected', (data) => {
+      console.log('[EXAM_PAGE] Violation detected:', data);
+      // Update violation state for UI feedback
+      if (data?.examId === examId) {
+        setViolations(prev => [...(Array.isArray(prev) ? prev : []), data].slice(-MAX_VIOLATIONS));
+      }
+    });
+
+    // Cleanup all listeners on unmount or when dependencies change
+    return () => {
+      cleanupAck?.();
+      cleanupEnded?.();
+      cleanupExamEnded?.();
+      cleanupViolation?.();
+    };
+
+  }, [isConnected, on, examId, user?._id]);
+
+  // ✅ Join exam room when exam starts
+  useEffect(() => {
+    if (!isConnected || !examId || !user?._id || phase !== 'running') return;
+
+    console.log('[EXAM_PAGE] Joining exam room:', examId);
+    joinRoom(`exam-${examId}`);
+    joinRoom(`user-${user._id}`);
+
+    // Emit join-exam event to notify backend
+    emit('join-exam', {
+      examId,
+      userId: user._id,
+      role: 'student',
+    });
+
+  }, [isConnected, examId, user?._id, phase, joinRoom, emit]);
 
   // Timer
   // eslint-disable-next-line no-use-before-define
@@ -225,7 +676,7 @@ export default function ExamPage() {
       const isFS = !!document.fullscreenElement;
       setIsFullscreen(isFS);
       if (!isFS && phase === 'running') {
-        triggerViolation('fullscreen_exit', 'Fullscreen mode exited');
+        triggerViolation('fullscreen_exit', 'Fullscreen mode exited').catch(() => {});
       }
     };
     document.addEventListener('fullscreenchange', onFSChange);
@@ -237,11 +688,11 @@ export default function ExamPage() {
   useEffect(() => {
     const onVisChange = () => {
       if (document.hidden && phase === 'running') {
-        triggerViolation('tab_switch', 'Tab switched or window minimized');
+        triggerViolation('tab_switch', 'Tab switched or window minimized').catch(() => {});
       }
     };
     const onBlur = () => {
-      if (phase === 'running') triggerViolation('tab_switch', 'Window focus lost');
+      if (phase === 'running') triggerViolation('tab_switch', 'Window focus lost').catch(() => {});
     };
     document.addEventListener('visibilitychange', onVisChange);
     window.addEventListener('blur', onBlur);
@@ -282,6 +733,78 @@ export default function ExamPage() {
       <div className="w-10 h-10 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" />
     </div>
   );
+
+  // Show ready screen with Start Exam button
+  if (phase === 'ready') {
+    return (
+      <div className="min-h-screen bg-surface-900 flex items-center justify-center px-4">
+        <div className="glass-card max-w-2xl w-full p-8">
+          <div className="mb-8">
+            <div className="w-12 h-12 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center text-white font-bold mb-4">EX</div>
+            <h1 className="text-3xl font-bold text-white mb-2">{exam?.title}</h1>
+            <p className="text-slate-400">{exam?.description}</p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 mb-8 p-4 bg-surface-800/50 rounded-lg">
+            <div>
+              <p className="text-xs text-slate-400 mb-1">Duration</p>
+              <p className="text-lg font-semibold text-white">{exam?.duration} minutes</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400 mb-1">Questions</p>
+              <p className="text-lg font-semibold text-white">{questions.length}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400 mb-1">Passing Score</p>
+              <p className="text-lg font-semibold text-white">{exam?.passingScore || 'N/A'}%</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400 mb-1">Status</p>
+              <p className="text-lg font-semibold text-emerald-400">Ready to Start</p>
+            </div>
+          </div>
+
+          <div className="mb-6 p-4 bg-blue-500/10 border border-blue-500/30 rounded-lg">
+            <p className="text-sm text-blue-300">
+              <span className="font-semibold">📋 Important:</span> This exam requires camera proctoring. Your webcam will be monitored during the exam.
+            </p>
+          </div>
+
+          {sessionError && (
+            <div className="mb-6 p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
+              <p className="text-sm text-red-300">
+                <span className="font-semibold">❌ Error:</span> {sessionError}
+              </p>
+            </div>
+          )}
+
+          <div className="flex gap-3">
+            <button
+              onClick={() => navigate('/dashboard')}
+              disabled={sessionStarting}
+              className="flex-1 px-6 py-3 rounded-lg border border-slate-600 text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50 transition-colors font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleStartExam}
+              disabled={sessionStarting || !exam || questions.length === 0}
+              className="flex-1 px-6 py-3 rounded-lg btn-primary font-semibold disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            >
+              {sessionStarting ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  Starting…
+                </>
+              ) : (
+                <>▶ Start Exam</>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`min-h-screen bg-surface-900 exam-mode ${flashWarning ? 'violation-flash' : ''}`}>
@@ -491,30 +1014,50 @@ export default function ExamPage() {
 
           {/* Sidebar */}
           <div className="space-y-4">
-            {/* Webcam */}
+            {/* Front Webcam */}
             <div className="glass-card p-4">
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-sm font-semibold text-slate-200">Camera Sources</div>
-                <div className="text-xs text-slate-400">Dual-camera</div>
+              <div className="flex items-center justify-between mb-3">
+                <div className="text-sm font-semibold text-slate-200">Front Camera</div>
+                <div className="text-xs text-slate-400">Laptop Webcam</div>
               </div>
-              <div className="flex gap-2 items-center">
-                <input
-                  type="text"
-                  placeholder="Side camera URL (e.g. http://192.168.1.10:4747/video)"
-                  className="flex-1 p-2 rounded bg-surface-700 border border-white/5 text-sm text-slate-300"
-                  defaultValue={localStorage.getItem('sideCameraUrl') || ''}
-                  onBlur={(e) => localStorage.setItem('sideCameraUrl', e.target.value)}
+              <div className="rounded overflow-hidden">
+                <WebcamMonitor 
+                  onViolation={triggerViolation} 
+                  active={phase === 'running'}
+                  permissionDenied={cameraPermissionDenied}
+                  onRetryPermission={handleRetryPermission}
+                  permissionLoading={permissionLoading}
                 />
-                <button
-                  onClick={() => window.location.reload()}
-                  className="px-3 py-2 text-xs bg-cyan-500 rounded text-white"
-                >
-                  Apply
-                </button>
               </div>
-              <div className="mt-3">
-                <WebcamMonitor onViolation={triggerViolation} active={phase === 'running'} sideCameraUrl={localStorage.getItem('sideCameraUrl') || ''} />
+            </div>
+
+            {/* Side Camera - MJPEG Stream */}
+            <div className="glass-card p-4">
+              <div className="flex items-center justify-between mb-3">
+                <div className="text-sm font-semibold text-slate-200">Side Camera</div>
+                {/* ✅ Show status indicator */}
+                <div className={`text-xs px-2 py-1 rounded-full ${
+                  sideCameraActive 
+                    ? 'bg-emerald-500/20 text-emerald-400 font-medium' 
+                    : 'text-slate-400'
+                }`}>
+                  {sideCameraActive ? '🟢 LIVE' : 'IP/Mobile Stream'}
+                </div>
               </div>
+              <div className="rounded overflow-hidden bg-surface-800" style={{ height: '320px' }}>
+                <SideCameraStream 
+                  // ✅ NEW: Callback when camera successfully connects or disconnects
+                  onConnected={handleSideCameraConnection}
+                  onStreamChange={(url) => localStorage.setItem('sideCameraUrl', url)}
+                  defaultUrl={localStorage.getItem('sideCameraUrl') || ''}
+                  width={400}
+                  height={300}
+                  label="Side Camera"
+                />
+              </div>
+              <p className="text-xs text-slate-400 mt-2">
+                ✓ Use URL format: <code className="bg-surface-700 px-1.5 py-0.5 rounded text-cyan-300">http://192.168.1.71:8080/video</code>
+              </p>
             </div>
 
             {/* Question navigator */}
@@ -566,6 +1109,21 @@ export default function ExamPage() {
         </div>
       </div>
       )}
+
+      {/* Phone Camera Connection Modal removed: Only using laptop webcam for exam */}
+
+      {/* WebRTC Camera Streaming - Hidden Background Stream to Teacher */}
+      {sessionId && user?._id && phase === 'running' && (
+        <MobileWebRTCCapture
+          examId={examId}
+          studentId={user._id}
+          socketService={socketService}
+          onConnected={() => console.log('[EXAM] WebRTC streaming started to teacher')}
+          onError={(err) => console.error('[EXAM] WebRTC streaming error:', err)}
+        />
+      )}
+
+      {/* QR Code Mobile Pairing Modal */}
     </div>
   );
 }

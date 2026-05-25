@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useSocket } from '../hooks/useSocket';
+import { socketService } from '../services/socketService';
 import { examAPI, resultAPI, violationAPI, userAPI, questionAPI } from '../services/api';
-import TeacherLiveMonitoring from '../components/TeacherLiveMonitoring';
-import TeacherStudentList from '../components/TeacherStudentList';
+import TeacherWebRTCStreamViewer from '../components/TeacherWebRTCStreamViewer';
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer,
   BarChart, Bar, PieChart, Pie, Cell, Legend
@@ -17,9 +18,7 @@ const Sidebar = ({ role, active, setActive, onLogout }) => {
     { id: 'results', label: 'My Results', icon: '📊' },
   ];
   const teacherNav = [
-    { id: 'overview', label: 'Overview', icon: '◈' },
-    { id: 'live-monitoring', label: 'Live Monitoring', icon: '📡' },
-    { id: 'student-list', label: 'Student List', icon: '👥' },
+    { id: 'overview', label: 'Teacher Dashboard', icon: '◈' },
     { id: 'create-exam', label: 'Create Exam', icon: '✚' },
     { id: 'manage-exams', label: 'Manage Exams', icon: '📋' },
     { id: 'results', label: 'Student Results', icon: '📊' },
@@ -487,145 +486,212 @@ const UsersPanel = ({ users, onToggle, onDelete }) => (
   </div>
 );
 
-const BarChartCard = ({ data, title, unit }) => {
-  const max = Math.max(...data.map(d => d.count), 1);
+const TeacherDashboardPanel = ({
+  exams,
+  selectedExamId,
+  onSelectExam,
+  dashboard,
+  loading,
+  error,
+  activeStudents,
+  activeStudentsLoading,
+  activeStudentsError,
+  selectedStudentId,
+  onSelectStudent,
+  socketConnected,
+}) => {
+  const selectedExam = exams.find(e => e._id === selectedExamId) || null;
+  const hasExams = exams.length > 0;
+  const warningTotal = dashboard?.warningsByStudent?.reduce((sum, item) => sum + (item.count || 0), 0) || 0;
+  const evidencePreview = (dashboard?.recentViolations || []).filter(v => v.snapshot).slice(0, 4);
+  const recentEvents = dashboard?.recentViolations || [];
+
+  const handleFullscreen = () => {
+    const preview = document.getElementById('teacher-preview-card');
+    if (preview?.requestFullscreen) {
+      preview.requestFullscreen();
+    }
+  };
+
   return (
-    <div className="glass-card p-6">
-      <h3 className="text-lg font-semibold text-white mb-4">{title}</h3>
-      {data.length === 0 ? (
-        <p className="text-slate-500 text-sm">No data available.</p>
-      ) : (
-        <div className="space-y-3">
-          {data.map(d => (
-            <div key={d.name} className="flex items-center gap-3">
-              <div className="w-28 text-xs text-slate-400 truncate">{d.name}</div>
-              <div className="flex-1 h-3 bg-surface-700 rounded overflow-hidden">
-                <div className="h-full bg-cyan-500" style={{ width: `${(d.count / max) * 100}%` }} />
+    <div className="space-y-8">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          { label: 'Active Students', value: dashboard?.activeStudents ?? 0, accent: 'text-sky-600', icon: '👥' },
+          { label: 'Warnings', value: warningTotal, accent: 'text-amber-600', icon: '⚠️' },
+          { label: 'Suspicious Activity', value: recentEvents.length, accent: 'text-rose-600', icon: '🚩' },
+          { label: 'Evidence Files', value: evidencePreview.length, accent: 'text-slate-700', icon: '📁' },
+        ].map(card => (
+          <div key={card.label} className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">{card.label}</p>
+                <p className={`mt-4 text-3xl font-semibold ${card.accent}`}>{card.value}</p>
               </div>
-              <div className="w-12 text-right text-xs text-white">{d.count}{unit}</div>
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-xl">
+                {card.icon}
+              </div>
             </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
-const LineChartCard = ({ data, title }) => {
-  const points = data.map((d, idx) => ({
-    x: (idx / Math.max(data.length - 1, 1)) * 100,
-    y: 100 - (d.count / Math.max(...data.map(p => p.count), 1)) * 100,
-    label: new Date(d.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  }));
-  const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-  return (
-    <div className="glass-card p-6">
-      <h3 className="text-lg font-semibold text-white mb-4">{title}</h3>
-      {data.length === 0 ? (
-        <p className="text-slate-500 text-sm">No progress data yet.</p>
-      ) : (
-        <div className="relative">
-          <svg viewBox="0 0 100 100" className="w-full h-40">
-            <path d={path} fill="none" stroke="#22d3ee" strokeWidth="2" />
-            {points.map((p, idx) => (
-              <circle key={idx} cx={p.x} cy={p.y} r="2" fill="#22d3ee" />
-            ))}
-          </svg>
-          <div className="flex justify-between text-xs text-slate-400 mt-2">
-            {points.map((p, idx) => (
-              <span key={idx} className="w-12 text-left truncate">{p.label}</span>
-            ))}
           </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-const TeacherDashboardPanel = ({ exams, selectedExamId, dashboard, loading, error, onSelectExam }) => {
-  const selectedExam = exams.find(e => e._id === selectedExamId);
-  if (!selectedExam) return (
-    <div className="glass-card p-8 text-center text-slate-400">No exams available to show analytics.</div>
-  );
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-white">Teacher Dashboard</h2>
-          <p className="text-slate-400 mt-1">Analytics for your exam</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-slate-400 text-sm">Select Exam:</span>
-          <select
-            value={selectedExamId}
-            onChange={e => onSelectExam(e.target.value)}
-            className="bg-surface-800 border border-white/10 rounded-lg text-sm px-3 py-2 text-white"
-          >
-            {exams.map(o => (
-              <option key={o._id} value={o._id}>{o.title}</option>
-            ))}
-          </select>
-        </div>
+        ))}
       </div>
 
-      {loading && (
-        <div className="glass-card p-8 text-center text-slate-400">Loading analytics...</div>
-      )}
-
-      {error && (
-        <div className="glass-card p-6 bg-red-500/10 border border-red-500/20 text-red-300">{error}</div>
-      )}
-
-      {dashboard && (
-        <>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            {[
-              { label: 'Total Students', value: dashboard.totalStudents, color: '#06b6d4' },
-              { label: 'Completed', value: dashboard.studentsCompleted, color: '#10b981' },
-              { label: 'Flagged', value: dashboard.studentsFlagged, color: '#f97316' },
-              { label: 'Active (last 30m)', value: dashboard.activeStudents, color: '#8b5cf6' },
-            ].map(card => (
-              <div key={card.label} className="glass-card p-5">
-                <div className="text-4xl font-bold" style={{ color: card.color }}>{card.value}</div>
-                <div className="text-xs text-slate-400 mt-1">{card.label}</div>
-              </div>
-            ))}
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-4">
-            <BarChartCard data={dashboard.warningsByStudent} title="Warnings by Student" unit="" />
-            <LineChartCard data={dashboard.progressTimeline} title="Exam Progress Over Time" />
-          </div>
-
-          <div className="glass-card p-6">
-            <h3 className="text-lg font-semibold text-white mb-4">Recent Violations</h3>
-            {dashboard.recentViolations.length === 0 ? (
-              <p className="text-slate-500 text-sm">No violations recorded yet.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-white/10 text-slate-400 text-xs uppercase tracking-wider">
-                      <th className="text-left px-6 py-3">Student</th>
-                      <th className="text-left px-6 py-3">Violation</th>
-                      <th className="text-left px-6 py-3">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dashboard.recentViolations.map((v, i) => (
-                      <tr key={i} className="border-b border-white/5 hover:bg-surface-700/20">
-                        <td className="px-6 py-3 text-white">{v.student}</td>
-                        <td className="px-6 py-3 text-slate-200 lowercase">{v.type.replace(/_/g, ' ')}</td>
-                        <td className="px-6 py-3 text-slate-400 text-xs">{new Date(v.timestamp).toLocaleString()}</td>
-                      </tr>
+      <div className="grid gap-6 xl:grid-cols-[1.8fr_1fr]">
+        <div className="space-y-6">
+          <div className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">Live Student Camera Feed</p>
+                <h2 className="mt-3 text-2xl font-semibold text-slate-900">Monitoring {selectedExam ? selectedExam.title : 'Exam selection'}</h2>
+                <p className="mt-2 text-sm leading-6 text-slate-500">Live mobile camera feeds, warnings and evidence in one clean teacher view.</p>
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+                  <label className="text-xs uppercase tracking-[0.18em] text-slate-500">Select exam</label>
+                  <select
+                    value={selectedExamId || ''}
+                    onChange={e => onSelectExam(e.target.value)}
+                    className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700 shadow-sm outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-200"
+                  >
+                    <option value="" disabled>{exams.length ? 'Choose exam' : 'No exams available'}</option>
+                    {exams.map(exam => (
+                      <option key={exam._id} value={exam._id}>{exam.title}</option>
                     ))}
-                  </tbody>
-                </table>
+                  </select>
+                </div>
               </div>
+              <span className={`rounded-full px-3 py-2 text-sm font-medium ${socketConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                {socketConnected ? 'Realtime connected' : 'Socket disconnected'}
+              </span>
+            </div>
+
+            {!selectedExam ? (
+              <div className="mt-6 rounded-3xl bg-slate-50 p-10 text-center text-slate-500">
+                {hasExams ? 'Please choose an exam to view live monitoring and analytics.' : 'No exams available to show analytics.'}
+              </div>
+            ) : (
+              <>
+                <div id="teacher-preview-card" className="mt-6 overflow-hidden rounded-[28px] border border-slate-200 bg-slate-950">
+                  <TeacherWebRTCStreamViewer examId={selectedExamId} socketService={socketService} className="h-[360px] w-full" />
+                </div>
+
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  {activeStudentsLoading ? (
+                    <div className="rounded-3xl bg-slate-50 p-6 text-center text-slate-500">Loading active students...</div>
+                  ) : activeStudentsError ? (
+                    <div className="rounded-3xl bg-rose-50 p-6 text-center text-rose-600">{activeStudentsError}</div>
+                  ) : activeStudents.length === 0 ? (
+                    <div className="rounded-3xl bg-slate-50 p-6 text-center text-slate-500">No active mobile cameras connected yet.</div>
+                  ) : (
+                    activeStudents.slice(0, 4).map(student => (
+                      <div key={student.socketId} className={`rounded-3xl border p-4 transition ${selectedStudentId === student.studentId ? 'border-sky-500/30 bg-sky-50' : 'border-slate-200 bg-white hover:border-slate-300'}`}>
+                        <div className="flex items-start justify-between gap-3 mb-3">
+                          <div>
+                            <p className="text-sm font-semibold text-slate-900 truncate">{student.studentId}</p>
+                            <p className="mt-1 text-xs uppercase tracking-[0.18em] text-slate-500">Exam in progress</p>
+                          </div>
+                          <div className="rounded-2xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-600">Live</div>
+                        </div>
+                        <div className="mt-4 flex items-center justify-between gap-3 text-sm text-slate-500">
+                          <span>{warningTotal} warnings</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectStudent(student.studentId);
+                              handleFullscreen();
+                            }}
+                            className="rounded-2xl bg-slate-950 px-3 py-2 text-white transition hover:bg-slate-800"
+                          >
+                            Fullscreen
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
             )}
           </div>
-        </>
-      )}
+
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+              <p className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">Alerts & Warnings</p>
+              <div className="mt-5 space-y-4">
+                {(dashboard?.warningsByStudent || []).slice(0, 4).map(warning => (
+                  <div key={warning.name} className="rounded-3xl bg-slate-50 p-4">
+                    <p className="text-sm font-semibold text-slate-900 truncate">{warning.name}</p>
+                    <p className="mt-1 text-xs text-slate-500">{warning.count} warning{warning.count === 1 ? '' : 's'}</p>
+                  </div>
+                ))}
+                {dashboard?.warningsByStudent?.length === 0 && (
+                  <p className="text-sm text-slate-500">No active warnings yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+              <p className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">Teacher Controls</p>
+              <div className="mt-5 grid gap-3">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="rounded-3xl border border-slate-200 bg-slate-100 px-4 py-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-200"
+                >
+                  Refresh live student status
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="rounded-3xl border border-slate-200 bg-slate-100 px-4 py-3 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-200"
+                >
+                  Sync realtime sessions
+                </button>
+                <button
+                  type="button"
+                  className="rounded-3xl border border-sky-500 bg-sky-500 px-4 py-3 text-left text-sm font-semibold text-white transition hover:bg-sky-600"
+                >
+                  View camera stream details
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          <div className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+            <p className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">Evidence</p>
+            <div className="mt-5 space-y-4">
+              {evidencePreview.length > 0 ? evidencePreview.map((item, index) => (
+                <div key={index} className="grid gap-3 sm:grid-cols-[auto_1fr] items-center rounded-3xl bg-slate-50 p-4">
+                  <div className="h-14 w-14 overflow-hidden rounded-3xl bg-slate-200">
+                    <img src={item.snapshot} alt="evidence" className="h-full w-full object-cover" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{item.student}</p>
+                    <p className="mt-1 text-xs text-slate-500">{item.type.replace(/_/g, ' ')}</p>
+                  </div>
+                </div>
+              )) : (
+                <p className="text-sm text-slate-500">No evidence available yet.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-3xl bg-white border border-slate-200 p-6 shadow-sm">
+            <p className="text-sm font-semibold uppercase tracking-[0.18em] text-slate-500">Event History</p>
+            <div className="mt-5 space-y-3">
+              {recentEvents.slice(0, 5).map((event, index) => (
+                <div key={index} className="rounded-3xl bg-slate-50 p-4">
+                  <p className="text-sm font-semibold text-slate-900">{event.student}</p>
+                  <p className="mt-1 text-xs text-slate-500">{event.type.replace(/_/g, ' ')}</p>
+                  <p className="mt-2 text-xs text-slate-400">{new Date(event.timestamp).toLocaleString()}</p>
+                </div>
+              ))}
+              {recentEvents.length === 0 && (
+                <p className="text-sm text-slate-500">No recent events.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
@@ -697,6 +763,11 @@ export default function Dashboard() {
   const [teacherDashboard, setTeacherDashboard] = useState(null);
   const [teacherLoading, setTeacherLoading] = useState(false);
   const [teacherError, setTeacherError] = useState('');
+  const [activeStudents, setActiveStudents] = useState([]);
+  const [activeStudentsLoading, setActiveStudentsLoading] = useState(false);
+  const [activeStudentsError, setActiveStudentsError] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState(null);
+  const { isConnected: socketConnected } = useSocket(localStorage.getItem('token'), user?._id);
 
   const loadData = useCallback(async () => {
     try {
@@ -746,6 +817,35 @@ export default function Dashboard() {
     loadTeacherDashboard();
   }, [user.role, selectedExamId]);
 
+  useEffect(() => {
+    const loadActiveStudents = async () => {
+      if (user.role !== 'teacher' || !selectedExamId) return;
+      setActiveStudentsLoading(true);
+      setActiveStudentsError('');
+      try {
+        const res = await examAPI.getActiveStudents(selectedExamId);
+        const students = res.data?.students || [];
+        setActiveStudents(students);
+        setSelectedStudentId(prev => students.some(s => s.studentId === prev) ? prev : (students[0]?.studentId || null));
+      } catch (err) {
+        setActiveStudentsError(err.response?.data?.message || 'Failed to load active students');
+        setActiveStudents([]);
+        setSelectedStudentId(null);
+      } finally {
+        setActiveStudentsLoading(false);
+      }
+    };
+    loadActiveStudents();
+  }, [user.role, selectedExamId]);
+
+  useEffect(() => {
+    if (user.role !== 'teacher' || !socketConnected || !selectedExamId) return;
+    socketService.joinExam(selectedExamId, user._id, 'teacher');
+    return () => {
+      socketService.leaveExam(selectedExamId, user._id, 'teacher');
+    };
+  }, [socketConnected, selectedExamId, user.role, user._id]);
+
   const handleLogout = () => { logout(); navigate('/'); };
 
   const handleDeleteExam = async (id) => {
@@ -768,10 +868,16 @@ export default function Dashboard() {
         <TeacherDashboardPanel
           exams={data.exams}
           selectedExamId={selectedExamId}
+          onSelectExam={setSelectedExamId}
           dashboard={teacherDashboard}
           loading={teacherLoading}
           error={teacherError}
-          onSelectExam={setSelectedExamId}
+          activeStudents={activeStudents}
+          activeStudentsLoading={activeStudentsLoading}
+          activeStudentsError={activeStudentsError}
+          selectedStudentId={selectedStudentId}
+          onSelectStudent={setSelectedStudentId}
+          socketConnected={socketConnected}
         />
       );
     }
@@ -832,15 +938,6 @@ export default function Dashboard() {
     if (loading) return <div className="flex items-center justify-center h-64"><div className="w-8 h-8 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" /></div>;
     switch (active) {
       case 'overview': return renderOverview();
-      case 'live-monitoring': return user.role === 'teacher' ? <TeacherLiveMonitoring /> : null;
-      case 'student-list': return user.role === 'teacher' ? (
-        <TeacherStudentList 
-          sessions={data.sessions || []}
-          violations={data.violations || []}
-          onSelectStudent={() => {}}
-          selectedStudentId={null}
-        />
-      ) : null;
       case 'exams': return <StudentExams exams={data.exams} />;
       case 'results': return <StudentResults results={data.results} />;
       case 'create-exam': return <CreateExam onCreated={loadData} />;
@@ -853,7 +950,7 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="flex min-h-screen bg-surface-900">
+    <div className="flex min-h-screen bg-slate-100">
       <Sidebar role={user.role} active={active} setActive={setActive} onLogout={handleLogout} />
       <main className="flex-1 overflow-auto">
         <div className="p-8 max-w-6xl mx-auto animate-fade-in">

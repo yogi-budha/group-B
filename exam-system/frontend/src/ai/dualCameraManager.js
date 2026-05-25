@@ -3,11 +3,12 @@ const MOBILE_CLASSES = ['cell phone'];
 const PAPER_CLASSES = ['book'];
 const EARPHONE_CLASSES = ['headphones', 'earphones'];
 
-const GAZE_NORMAL = 0.15;
-const GAZE_WARNING = 0.30;
-const HEAD_POSE_NORMAL = 0.20;
-const HEAD_POSE_WARNING = 0.40;
-const REPEAT_FRAME_THRESHOLD = 3;
+const MIN_PERSON_SCORE = 0.65;
+const MIN_OBJECT_SCORE = 0.75;
+const LOW_LIGHT_THRESHOLD = 32;
+const LOW_LIGHT_FRAME_THRESHOLD = 3;
+const MISSING_FRAME_THRESHOLD = 4;
+const MULTIPLE_FACE_FRAME_THRESHOLD = 2;
 
 const timestampIso = () => new Date().toISOString();
 
@@ -22,24 +23,21 @@ const buildEvent = ({ eventType, details, confidence = 0, cameraSource = 'front'
 });
 
 export const createLaptopState = () => ({
-  lastCentroid: null,
   noPersonFrames: 0,
-  gazeFrames: 0,
-  gazeDirection: 'center',
-  headPoseFrames: 0,
-  headPoseDirection: 'center',
-  headMoveFrames: 0,
+  lowLightFrames: 0,
+  multipleFaceFrames: 0,
 });
 
 export const createSecondaryState = () => ({
   lastCentroid: null,
   missingFrames: 0,
+  multiplePersonFrames: 0,
   handMoveFrames: 0,
   lastPersonCount: 0,
 });
 
 const addDetectedObject = (predictions, classes, eventType, label, cameraSource, events) => {
-  const found = predictions.filter(p => classes.includes(p.class) && p.score > 0.6);
+  const found = predictions.filter(p => classes.includes(p.class) && p.score >= MIN_OBJECT_SCORE);
   if (!found.length) return;
   const top = found.reduce((a, b) => (a.score > b.score ? a : b));
   events.push(buildEvent({
@@ -60,14 +58,13 @@ export const analyzeLaptopWebcamEvents = ({
 }) => {
   if (!state) state = createLaptopState();
   const events = [];
-  const persons = predictions.filter(p => p.class === FACE_CLASS && p.score > 0.6);
-  const lowLight = brightness !== null && brightness < 30;
+  const persons = predictions.filter(p => p.class === FACE_CLASS && p.score >= MIN_PERSON_SCORE);
+  const lowLight = brightness !== null && brightness < LOW_LIGHT_THRESHOLD;
 
   if (persons.length === 0) {
     state.noPersonFrames += 1;
-    state.gazeFrames = 0;
-    state.headMoveFrames = 0;
-    if (state.noPersonFrames >= 2) {
+    state.lowLightFrames = 0;
+    if (state.noPersonFrames >= MISSING_FRAME_THRESHOLD) {
       events.push(buildEvent({
         eventType: 'person_absent',
         details: 'Person absent from webcam',
@@ -83,108 +80,35 @@ export const analyzeLaptopWebcamEvents = ({
     const offsetX = Math.abs(centroid[0] - videoWidth / 2) / videoWidth;
     const offsetY = Math.abs(centroid[1] - videoHeight / 2) / videoHeight;
 
+    // FOCUS: Detect multiple faces
     if (persons.length > 1) {
-      events.push(buildEvent({
-        eventType: 'multiple_face',
-        details: `${persons.length} people detected`,
-        confidence: Math.max(...persons.map(p => p.score)),
-        cameraSource,
-      }));
-    } else {
-      events.push(buildEvent({
-        eventType: 'face_detected',
-        details: 'Single face detected',
-        confidence: strongest.score,
-        cameraSource,
-      }));
-    }
-
-    const xRatio = (centroid[0] - videoWidth / 2) / videoWidth;
-    const yRatio = (centroid[1] - videoHeight / 2) / videoHeight;
-    const absX = Math.abs(xRatio);
-    const absY = Math.abs(yRatio);
-
-    let gazeDirection = 'center';
-    let gazeRisk = 'normal';
-    if (absX >= GAZE_WARNING || absY >= GAZE_WARNING) gazeRisk = 'suspicious';
-    else if (absX >= GAZE_NORMAL || absY >= GAZE_NORMAL) gazeRisk = 'warning';
-    if (xRatio < -GAZE_NORMAL) gazeDirection = 'left';
-    else if (xRatio > GAZE_NORMAL) gazeDirection = 'right';
-    else if (yRatio > GAZE_NORMAL) gazeDirection = 'down';
-
-    const gazeEventType = gazeDirection === 'center' ? null : `looking_${gazeDirection}`;
-    if (gazeEventType) {
-      if (state.gazeDirection === gazeDirection) state.gazeFrames += 1;
-      else {
-        state.gazeDirection = gazeDirection;
-        state.gazeFrames = 1;
-      }
-      if (state.gazeFrames >= REPEAT_FRAME_THRESHOLD) {
+      state.multipleFaceFrames += 1;
+      if (state.multipleFaceFrames >= MULTIPLE_FACE_FRAME_THRESHOLD) {
         events.push(buildEvent({
-          eventType: gazeEventType,
-          details: `Looking ${gazeDirection} repeatedly`,
-          confidence: strongest.score,
+          eventType: 'multiple_face',
+          details: `${persons.length} people detected`,
+          confidence: Math.max(...persons.map(p => p.score)),
           cameraSource,
-          riskLevel: gazeRisk,
         }));
+        state.multipleFaceFrames = 0;
       }
     } else {
-      state.gazeDirection = 'center';
-      state.gazeFrames = 0;
+      state.multipleFaceFrames = 0;
     }
 
-    let headPoseDirection = 'center';
-    let headPoseRisk = 'normal';
-    if (absX >= HEAD_POSE_WARNING || absY >= HEAD_POSE_WARNING) headPoseRisk = 'suspicious';
-    else if (absX >= HEAD_POSE_NORMAL || absY >= HEAD_POSE_NORMAL) headPoseRisk = 'warning';
-    if (xRatio < -HEAD_POSE_NORMAL) headPoseDirection = 'left';
-    else if (xRatio > HEAD_POSE_NORMAL) headPoseDirection = 'right';
-    else if (yRatio > HEAD_POSE_NORMAL) headPoseDirection = 'down';
-
-    if (state.lastCentroid) {
-      const dx = Math.abs(centroid[0] - state.lastCentroid[0]);
-      const dy = Math.abs(centroid[1] - state.lastCentroid[1]);
-      if (dx > w * 0.35 || dy > h * 0.45) state.headMoveFrames += 1;
-      else state.headMoveFrames = 0;
-      if (state.headMoveFrames >= 2) {
-        events.push(buildEvent({
-          eventType: 'head_movement',
-          details: 'Excessive head movement detected',
-          confidence: strongest.score,
-          cameraSource,
-          riskLevel: headPoseRisk,
-        }));
-      }
-    }
-
-    if (headPoseDirection !== 'center') {
-      if (state.headPoseDirection === headPoseDirection) state.headPoseFrames += 1;
-      else {
-        state.headPoseDirection = headPoseDirection;
-        state.headPoseFrames = 1;
-      }
-      if (state.headPoseFrames >= REPEAT_FRAME_THRESHOLD) {
-        events.push(buildEvent({
-          eventType: `head_${headPoseDirection}`,
-          details: `Head pose looks ${headPoseDirection} repeatedly`,
-          confidence: strongest.score,
-          cameraSource,
-          riskLevel: headPoseRisk,
-        }));
-      }
-    } else {
-      state.headPoseDirection = 'center';
-      state.headPoseFrames = 0;
-    }
-
-    state.lastCentroid = centroid;
+    // Head movement detection removed - focus on multiple face detection only
     if (lowLight) {
-      events.push(buildEvent({
-        eventType: 'camera_dark',
-        details: 'Laptop webcam is too dark',
-        confidence: 0,
-        cameraSource,
-      }));
+      state.lowLightFrames += 1;
+      if (state.lowLightFrames >= LOW_LIGHT_FRAME_THRESHOLD) {
+        events.push(buildEvent({
+          eventType: 'camera_dark',
+          details: 'Laptop webcam is too dark',
+          confidence: 0,
+          cameraSource,
+        }));
+      }
+    } else {
+      state.lowLightFrames = 0;
     }
   }
 
@@ -205,11 +129,12 @@ export const analyzePhoneCctvEvents = ({
 }) => {
   if (!state) state = createSecondaryState();
   const events = [];
-  const persons = predictions.filter(p => p.class === FACE_CLASS && p.score > 0.6);
+  const persons = predictions.filter(p => p.class === FACE_CLASS && p.score >= MIN_PERSON_SCORE);
 
   if (persons.length === 0) {
     state.missingFrames += 1;
-    if (state.missingFrames >= 3) {
+    state.multiplePersonFrames = 0;
+    if (state.missingFrames >= MISSING_FRAME_THRESHOLD) {
       events.push(buildEvent({
         eventType: 'leaving_seat',
         details: 'No person seen in side camera',
@@ -220,12 +145,17 @@ export const analyzePhoneCctvEvents = ({
   } else {
     state.missingFrames = 0;
     if (persons.length > 1) {
-      events.push(buildEvent({
-        eventType: 'multiple_person_side',
-        details: 'Multiple people detected in side view',
-        confidence: Math.max(...persons.map(p => p.score)),
-        cameraSource,
-      }));
+      state.multiplePersonFrames += 1;
+      if (state.multiplePersonFrames >= MULTIPLE_FACE_FRAME_THRESHOLD) {
+        events.push(buildEvent({
+          eventType: 'multiple_person_side',
+          details: 'Multiple people detected in side view',
+          confidence: Math.max(...persons.map(p => p.score)),
+          cameraSource,
+        }));
+      }
+    } else {
+      state.multiplePersonFrames = 0;
     }
 
     const largest = persons.reduce((a, b) => (a.bbox[2] * a.bbox[3] > b.bbox[2] * b.bbox[3] ? a : b));

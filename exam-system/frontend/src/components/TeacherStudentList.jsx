@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
 
 const getStatusIcon = (status) => {
   switch (status) {
@@ -30,22 +30,37 @@ const getStatusBgClass = (status) => {
   }
 };
 
-const determineStudentStatus = (session, violations) => {
+const getStudentIdentifier = (sessionOrValue) => {
+  if (!sessionOrValue) return '';
+  if (typeof sessionOrValue === 'string') return sessionOrValue;
+  if (sessionOrValue.studentId) {
+    if (typeof sessionOrValue.studentId === 'string') return sessionOrValue.studentId;
+    return sessionOrValue.studentId._id || sessionOrValue.studentId.name || '';
+  }
+  return sessionOrValue._id || '';
+};
+
+const determineStudentStatus = (session, violations, ignoredSessionIds = []) => {
   if (!session) return 'Normal';
-  
-  const sessionViolations = violations.filter(v => v.studentId === session.studentId && v.examId === session.examId);
+  const sessionId = session._id;
+  if (ignoredSessionIds.includes(sessionId)) return 'Normal';
+
+  if (session.sessionStatus === 'flagged' || session.requiresReview) return 'Suspicious';
+  if (session.sessionStatus === 'submitted' && session.submissionReason?.includes('elimination')) return 'Eliminated';
+
+  const sessionViolations = violations.filter(v => getStudentIdentifier(v) === getStudentIdentifier(session) && v.examId === session.examId);
   if (sessionViolations.length === 0) return 'Normal';
-  
+
   const highSeverity = sessionViolations.some(v => v.severity === 'high');
   if (highSeverity) return 'Suspicious';
-  
+
   const mediumSeverity = sessionViolations.some(v => v.severity === 'medium');
   if (mediumSeverity) return 'Warning';
-  
+
   return 'Normal';
 };
 
-export default function TeacherStudentList({ sessions, violations, onSelectStudent, selectedStudentId, examId }) {
+export default function TeacherStudentList({ sessions, violations, onSelectStudent, selectedStudentId, examId, ignoredSessionIds = [] }) {
   const [filter, setFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
   const [sortBy, setSortBy] = useState('name');
@@ -53,21 +68,24 @@ export default function TeacherStudentList({ sessions, violations, onSelectStude
   const filteredSessions = sessions.filter(session => {
     if (examId && session.examId !== examId) return false;
     
-    const status = determineStudentStatus(session, violations);
+    const status = determineStudentStatus(session, violations, ignoredSessionIds);
     if (filter !== 'all' && filter !== status.toLowerCase()) return false;
     
-    if (searchText && !session.studentId.toLowerCase().includes(searchText.toLowerCase())) return false;
+    const displayName = typeof session.studentId === 'string' ? session.studentId : session.studentId?.name || session.studentId?._id || '';
+    if (searchText && !displayName.toLowerCase().includes(searchText.toLowerCase())) return false;
     
     return true;
   });
 
   const sortedSessions = [...filteredSessions].sort((a, b) => {
     if (sortBy === 'name') {
-      return a.studentId.localeCompare(b.studentId);
+      const nameA = typeof a.studentId === 'string' ? a.studentId : a.studentId?.name || a.studentId?._id || '';
+      const nameB = typeof b.studentId === 'string' ? b.studentId : b.studentId?.name || b.studentId?._id || '';
+      return nameA.localeCompare(nameB);
     }
     if (sortBy === 'violations') {
-      const violationsA = violations.filter(v => v.studentId === a.studentId).length;
-      const violationsB = violations.filter(v => v.studentId === b.studentId).length;
+      const violationsA = violations.filter(v => getStudentIdentifier(v) === getStudentIdentifier(a)).length;
+      const violationsB = violations.filter(v => getStudentIdentifier(v) === getStudentIdentifier(b)).length;
       return violationsB - violationsA;
     }
     if (sortBy === 'duration') {
@@ -127,10 +145,10 @@ export default function TeacherStudentList({ sessions, violations, onSelectStude
       {/* Status Pills for Quick Filter */}
       <div className="flex gap-2 mb-6">
         {['all', 'normal', 'warning', 'suspicious', 'eliminated'].map(status => {
-          const count = status === 'all' 
+          const count = status === 'all'
             ? sessions.length
-            : sessions.filter(s => determineStudentStatus(s, violations) === status.charAt(0).toUpperCase() + status.slice(1)).length;
-          
+            : sessions.filter(s => determineStudentStatus(s, violations, ignoredSessionIds) === status.charAt(0).toUpperCase() + status.slice(1)).length;
+
           return (
             <button
               key={status}
@@ -168,21 +186,21 @@ export default function TeacherStudentList({ sessions, violations, onSelectStude
               </tr>
             ) : (
               sortedSessions.map((session) => {
-                const status = determineStudentStatus(session, violations);
-                const sessionViolations = violations.filter(v => v.studentId === session.studentId && v.examId === session.examId);
+                const status = determineStudentStatus(session, violations, ignoredSessionIds);
+                const sessionViolations = violations.filter(v => getStudentIdentifier(v) === getStudentIdentifier(session) && v.examId === session.examId);
                 const duration = Math.round((new Date() - new Date(session.startTime)) / 1000 / 60);
 
                 return (
                   <tr
                     key={session._id}
-                    onClick={() => onSelectStudent(session.studentId)}
+                    onClick={() => onSelectStudent(session._id)}
                     className={`border-b border-white/5 hover:bg-white/5 cursor-pointer transition-colors ${
-                      selectedStudentId === session.studentId ? 'bg-cyan-500/10 border-b border-cyan-500/20' : ''
+                      selectedStudentId === session._id ? 'bg-cyan-500/10 border-b border-cyan-500/20' : ''
                     }`}
                   >
                     <td className="py-3 px-4">
                       <div>
-                        <p className="text-white font-medium">{session.studentId}</p>
+                        <p className="text-white font-medium">{getStudentIdentifier(session)}</p>
                         <p className="text-xs text-slate-500 mt-1">{new Date(session.startTime).toLocaleTimeString()}</p>
                       </div>
                     </td>
@@ -207,7 +225,7 @@ export default function TeacherStudentList({ sessions, violations, onSelectStude
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectStudent(session.studentId);
+                          onSelectStudent(session._id);
                         }}
                         className="text-cyan-400 hover:text-cyan-300 transition-colors text-xs font-medium"
                       >

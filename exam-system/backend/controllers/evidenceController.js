@@ -4,6 +4,7 @@ const path = require('path');
 
 exports.createEvidence = async (req, res) => {
   try {
+    console.log('[EVIDENCE] createEvidence payload:', req.body);
     const { studentId, examId, eventId, violationId, evidenceType, filePath, fileSize, mimeType, cameraSource, eventType, description } = req.body;
     const evidence = await Evidence.create({
       studentId,
@@ -19,8 +20,10 @@ exports.createEvidence = async (req, res) => {
       description,
       capturedAt: new Date(),
     });
+    console.log('[EVIDENCE] Created evidence:', evidence._id.toString());
     res.status(201).json(evidence);
   } catch (err) {
+    console.error('[EVIDENCE] createEvidence error:', err.message);
     res.status(400).json({ message: err.message });
   }
 };

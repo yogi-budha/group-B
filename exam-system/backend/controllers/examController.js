@@ -6,13 +6,21 @@ const User = require('../models/User');
 
 exports.createExam = async (req, res) => {
   try {
+    console.log('[EXAM] createExam request by:', req.user?._id, req.user?.email);
     const { title, description, duration, startTime, endTime, passingMarks } = req.body;
     const exam = await Exam.create({
-      title, description, duration, startTime, endTime, passingMarks,
-      teacherId: req.user._id
+      title,
+      description,
+      duration,
+      startTime,
+      endTime,
+      passingMarks,
+      teacherId: req.user._id,
     });
+    console.log('[EXAM] Created exam:', exam._id.toString());
     res.status(201).json(exam);
   } catch (err) {
+    console.error('[EXAM] createExam error:', err.message);
     res.status(500).json({ message: err.message });
   }
 };

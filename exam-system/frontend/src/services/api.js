@@ -7,17 +7,43 @@ const API = axios.create({
 API.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  
+  // Log all requests
+  if (config.url?.includes('exam-sessions')) {
+    console.log('[API_REQUEST]', config.method.toUpperCase(), config.url);
+    console.log('[API_REQUEST] Headers:', { Authorization: token ? 'Bearer ***' : 'None' });
+    console.log('[API_REQUEST] Body:', config.data);
+  }
+  
   return config;
 });
 
 API.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    // Log successful responses
+    if (res.config.url?.includes('exam-sessions')) {
+      console.log('[API_RESPONSE] Status:', res.status, res.statusText);
+      console.log('[API_RESPONSE] Data:', res.data);
+    }
+    return res;
+  },
   (err) => {
+    // Log error responses
+    if (err.config?.url?.includes('exam-sessions')) {
+      console.error('[API_ERROR] Status:', err.response?.status, err.response?.statusText);
+      console.error('[API_ERROR] Error code:', err.response?.data?.code);
+      console.error('[API_ERROR] Message:', err.response?.data?.message);
+      console.error('[API_ERROR] Full response:', err.response?.data);
+    }
+    
+    // Handle different error scenarios
     if (err.response?.status === 401) {
+      console.error('[API_ERROR] Authentication failed - clearing session');
       localStorage.removeItem('token');
       localStorage.removeItem('user');
       window.location.href = '/login';
     }
+    
     return Promise.reject(err);
   }
 );
@@ -35,6 +61,7 @@ export const examAPI = {
   getById: (id) => API.get(`/exams/${id}`),
   getWithQuestions: (id) => API.get(`/exams/${id}/questions`),
   getDashboard: (id) => API.get(`/exams/${id}/dashboard`),
+  getActiveStudents: (id) => API.get(`/exams/${id}/active-students`),
   create: (data) => API.post('/exams', data),
   update: (id, data) => API.put(`/exams/${id}`, data),
   delete: (id) => API.delete(`/exams/${id}`),
@@ -117,6 +144,8 @@ export const examSessionAPI = {
   getPendingReviews: () => API.get('/exam-sessions/pending/reviews'),
   getStats: (params) => API.get('/exam-sessions/stats/all', { params }),
   getById: (id) => API.get(`/exam-sessions/${id}`),
+  // ✅ NEW: General update method for session fields (camera status, URLs, etc)
+  updateSession: (id, data) => API.put(`/exam-sessions/${id}`, data),
   updateStatus: (id, data) => API.put(`/exam-sessions/${id}/status`, data),
   updateViolations: (id, data) => API.put(`/exam-sessions/${id}/violations`, data),
   flag: (id, data) => API.post(`/exam-sessions/${id}/flag`, data),

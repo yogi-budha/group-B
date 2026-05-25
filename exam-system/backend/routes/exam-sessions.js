@@ -6,6 +6,7 @@ const {
   getSessionById,
   getSessionsByStudent,
   getSessionsByExam,
+  updateSession,  // ✅ NEW: General update method
   updateSessionStatus,
   updateSessionViolationCount,
   flagSessionForReview,
@@ -23,6 +24,8 @@ router.get('/exam/:examId', getSessionsByExam);
 router.get('/pending/reviews', getPendingReviews);
 router.get('/stats/all', getSessionStats);
 router.get('/:id', getSessionById);
+// ✅ NEW: General update route for camera status and other session fields
+router.put('/:id', updateSession);
 router.put('/:id/status', updateSessionStatus);
 router.put('/:id/violations', updateSessionViolationCount);
 router.post('/:id/flag', authorize('admin', 'teacher'), flagSessionForReview);

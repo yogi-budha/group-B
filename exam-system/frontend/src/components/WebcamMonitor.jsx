@@ -9,9 +9,20 @@ import {
 } from '../ai/dualCameraManager';
 
 const CAMERA_CONSTRAINTS = { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' };
-const DETECTION_INTERVAL_MS = 800;
+const TARGET_FPS = 6;
+const MIN_DETECTION_INTERVAL_MS = 120;
+const MAX_DETECTION_INTERVAL_MS = 500;
+const DETECTION_INTERVAL_MS = 1000 / TARGET_FPS;
+const MAX_PROCESSING_WIDTH = 320;
 
-export default function WebcamMonitor({ onViolation, active = true, sideCameraUrl = '' }) {
+export default function WebcamMonitor({ 
+  onViolation, 
+  active = true, 
+  sideCameraUrl = '',
+  permissionDenied = false,
+  onRetryPermission = null,
+  permissionLoading = false,
+}) {
   const webcamRef = useRef(null);
   const sideVideoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -210,34 +221,48 @@ export default function WebcamMonitor({ onViolation, active = true, sideCameraUr
   }, []);
 
   const analyzeFrame = useCallback(async () => {
-    if (!active || !frontReady) return;
+    if (!active || !frontReady || document.hidden) return;
     const webCam = webcamRef.current;
     const video = webCam?.video;
     if (!video || video.readyState !== 4) return;
     if (pendingFrontRef.current) return;
 
     brightnessRef.current = computeBrightness(video);
+    pendingFrontRef.current = true;
 
     try {
-      const bitmap = await createImageBitmap(video);
-      pendingFrontRef.current = true;
+      const targetHeight = Math.round((video.videoHeight / video.videoWidth) * MAX_PROCESSING_WIDTH);
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(video, { resizeWidth: MAX_PROCESSING_WIDTH, resizeHeight: targetHeight, resizeQuality: 'medium' });
+      } catch {
+        bitmap = await createImageBitmap(video);
+      }
       frontWorkerRef.current.postMessage({ type: 'detect', imageBitmap: bitmap, meta: { source: 'front' } }, [bitmap]);
     } catch (err) {
+      pendingFrontRef.current = false;
       console.warn('Frame capture failed', err);
     }
   }, [active, frontReady, computeBrightness]);
 
   const analyzeSideFrame = useCallback(async () => {
-    if (!active || !sideReady || !sideCameraUrl) return;
+    if (!active || !sideReady || !sideCameraUrl || document.hidden) return;
     const video = sideVideoRef.current;
     if (!video || video.readyState !== 4) return;
     if (pendingSideRef.current) return;
 
     try {
-      const bitmap = await createImageBitmap(video);
+      const targetHeight = Math.round((video.videoHeight / video.videoWidth) * MAX_PROCESSING_WIDTH);
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(video, { resizeWidth: MAX_PROCESSING_WIDTH, resizeHeight: targetHeight, resizeQuality: 'medium' });
+      } catch {
+        bitmap = await createImageBitmap(video);
+      }
       pendingSideRef.current = true;
       sideWorkerRef.current.postMessage({ type: 'detect', imageBitmap: bitmap, meta: { source: 'side' } }, [bitmap]);
     } catch (err) {
+      pendingSideRef.current = false;
       console.warn('Side frame capture failed', err);
     }
   }, [active, sideReady, sideCameraUrl]);
@@ -322,8 +347,11 @@ export default function WebcamMonitor({ onViolation, active = true, sideCameraUr
 
     setStatusLabel('Initializing');
     const tick = async () => {
+      const start = performance.now();
       await analyzeFrame();
-      detectTimerRef.current = window.setTimeout(tick, DETECTION_INTERVAL_MS);
+      const elapsed = performance.now() - start;
+      const nextDelay = Math.min(MAX_DETECTION_INTERVAL_MS, Math.max(MIN_DETECTION_INTERVAL_MS, DETECTION_INTERVAL_MS - elapsed));
+      detectTimerRef.current = window.setTimeout(tick, nextDelay);
     };
     tick();
 
@@ -339,8 +367,11 @@ export default function WebcamMonitor({ onViolation, active = true, sideCameraUr
     if (!active || !sideCameraUrl) return;
     if (!sideReady) return;
     const sideTick = async () => {
+      const start = performance.now();
       await analyzeSideFrame();
-      sideDetectTimerRef.current = window.setTimeout(sideTick, DETECTION_INTERVAL_MS);
+      const elapsed = performance.now() - start;
+      const nextDelay = Math.min(MAX_DETECTION_INTERVAL_MS, Math.max(MIN_DETECTION_INTERVAL_MS, DETECTION_INTERVAL_MS - elapsed));
+      sideDetectTimerRef.current = window.setTimeout(sideTick, nextDelay);
     };
     sideTick();
     return () => {
@@ -369,10 +400,16 @@ export default function WebcamMonitor({ onViolation, active = true, sideCameraUr
   const handleUserMediaError = () => {
     setCameraActive(false);
     setStatusLabel('Camera blocked');
-    triggerViolation('camera_blocked', 'Camera access denied');
+    triggerViolation({
+      event_type: 'camera_blocked',
+      details: 'Camera access denied',
+      camera_source: 'front'
+    }).catch(() => {});
   };
 
   useEffect(() => {
+    // Setup: No setup needed for media recorder cleanup
+    // Cleanup: Stop the media recorder on unmount
     return () => {
       if (mediaRecorderRef.current) {
         try {
@@ -401,6 +438,56 @@ export default function WebcamMonitor({ onViolation, active = true, sideCameraUr
 
   const cameraStatus = cameraActive ? 'ok' : statusLabel === 'Camera blocked' ? 'error' : 'checking';
   const detectionStatus = frontReady && sideReady ? (statusLabel === 'Monitoring' ? 'ok' : 'warning') : 'checking';
+
+  // Show fallback UI if permission is denied
+  if (permissionDenied) {
+    return (
+      <div className="glass-card overflow-hidden">
+        <div className="relative aspect-video bg-surface-700 flex items-center justify-center">
+          <div className="text-center px-6 py-8 max-w-sm">
+            <div className="mb-4 text-4xl text-red-400">📷</div>
+            <h3 className="text-lg font-semibold text-white mb-2">Camera Permission Denied</h3>
+            <p className="text-sm text-slate-300 mb-6">
+              ExamShield requires camera access for proctoring. Please enable camera permissions in your browser settings and try again.
+            </p>
+            <div className="bg-surface-900/60 border border-red-500/30 rounded-lg p-4 mb-6 text-xs text-slate-400 text-left">
+              <p className="font-semibold text-red-400 mb-2">How to enable camera:</p>
+              <ol className="list-decimal list-inside space-y-1">
+                <li>Click the lock icon in the address bar</li>
+                <li>Find "Camera" in permissions</li>
+                <li>Change it to "Allow"</li>
+                <li>Refresh the page</li>
+              </ol>
+            </div>
+            <button
+              onClick={onRetryPermission}
+              disabled={permissionLoading}
+              className="btn-primary px-6 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {permissionLoading ? 'Requesting Permission…' : '🔄 Retry Permission'}
+            </button>
+          </div>
+        </div>
+        <div className="p-3 grid grid-cols-3 gap-2">
+          {[
+            { label: 'Camera', status: 'error', value: 'Blocked' },
+            { label: 'AI', status: 'error', value: 'Blocked' },
+            { label: 'Status', status: 'error', value: 'Permission Denied' },
+          ].map(item => (
+            <div key={item.label} className="text-center">
+              <div className="flex items-center justify-center gap-1 mb-0.5">
+                <span className={`status-dot ${item.status === 'ok' ? 'active' : item.status === 'warning' ? 'warning' : 'error'}`} />
+                <span className="text-xs text-slate-400">{item.label}</span>
+              </div>
+              <span className={`text-xs font-semibold ${item.status === 'ok' ? 'text-emerald-400' : item.status === 'warning' ? 'text-amber-400' : 'text-red-400'}`}>
+                {item.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="glass-card overflow-hidden">

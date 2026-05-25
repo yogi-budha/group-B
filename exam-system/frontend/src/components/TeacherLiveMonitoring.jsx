@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { examAPI, eventAPI, evidenceAPI, warningAPI, examSessionAPI, violationAPI } from '../services/api';
-import io from 'socket.io-client';
-
-const SOCKET_SERVER_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+import { useSocket } from '../hooks/useSocket';
+import SideCameraStream from './SideCameraStream';
+import TeacherWebRTCStreamViewer from './TeacherWebRTCStreamViewer';
+import socketService from '../services/socketService';
 
 const getStatusColor = (status) => {
   switch (status) {
@@ -31,16 +32,8 @@ const getStatusBgClass = (status) => {
   return map[color];
 };
 
-const determineModerationStatus = (violation) => {
-  const severity = violation.severity || 'medium';
-  if (severity === 'high') return 'Suspicious';
-  if (severity === 'medium') return 'Warning';
-  return 'Normal';
-};
-
 // Live Monitoring Panel
-const LiveMonitoring = ({ exams, activeExamId, setActiveExamId, sessions, violations }) => {
-  const activeExam = exams.find(e => e._id === activeExamId);
+const LiveMonitoring = ({ exams, activeExamId, setActiveExamId, sessions, violations, selectedSessionId, onSelectSession }) => {
   const activeSessions = activeExamId ? sessions.filter(s => s.examId === activeExamId && s.sessionStatus === 'active') : [];
 
   return (
@@ -78,14 +71,23 @@ const LiveMonitoring = ({ exams, activeExamId, setActiveExamId, sessions, violat
           ) : (
             <div className="space-y-3 max-h-96 overflow-y-auto">
               {activeSessions.map(session => {
-                const relatedViolations = violations.filter(v => v.examId === activeExamId && v.studentId === session.studentId);
+                // ✅ DEFENSIVE: Ensure violations is an array before filtering
+                const relatedViolations = Array.isArray(violations) 
+                  ? violations.filter(v => v.examId === activeExamId && v.studentId === session.studentId)
+                  : [];
                 const status = relatedViolations.length === 0 ? 'Normal' : 
                               relatedViolations.some(v => v.severity === 'high') ? 'Suspicious' :
                               relatedViolations.some(v => v.severity === 'medium') ? 'Warning' : 'Normal';
                 const color = getStatusColor(status);
+                const isSelected = selectedSessionId === session._id;
 
                 return (
-                  <div key={session._id} className={`flex items-center justify-between p-3 rounded-lg border ${getStatusBgClass(status)}`}>
+                  <button
+                    type="button"
+                    key={session._id}
+                    onClick={() => onSelectSession(session._id)}
+                    className={`w-full text-left flex items-center justify-between p-3 rounded-lg border transition ${getStatusBgClass(status)} ${isSelected ? 'ring-2 ring-cyan-400/40' : 'hover:bg-white/5'}`}
+                  >
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium text-white truncate">{session.studentId}</p>
                       <div className="flex items-center gap-2 mt-1 text-xs">
@@ -101,7 +103,7 @@ const LiveMonitoring = ({ exams, activeExamId, setActiveExamId, sessions, violat
                         {Math.round((new Date() - new Date(session.startTime)) / 1000 / 60)} min
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -114,7 +116,11 @@ const LiveMonitoring = ({ exams, activeExamId, setActiveExamId, sessions, violat
 
 // Alert Panel
 const AlertPanel = ({ violations, warnings, onClose }) => {
-  const recentAlerts = [...violations, ...warnings]
+  // ✅ DEFENSIVE: Ensure violations and warnings are arrays before spreading
+  const violationsArray = Array.isArray(violations) ? violations : [];
+  const warningsArray = Array.isArray(warnings) ? warnings : [];
+  
+  const recentAlerts = [...violationsArray, ...warningsArray]
     .sort((a, b) => new Date(b.timestamp || b.issuedAt) - new Date(a.timestamp || a.issuedAt))
     .slice(0, 10);
 
@@ -135,12 +141,8 @@ const AlertPanel = ({ violations, warnings, onClose }) => {
         <div className="space-y-2 max-h-96 overflow-y-auto">
           {recentAlerts.map((alert, idx) => {
             const isViolation = alert.severity !== undefined && alert.eventType === undefined;
-            const isWarning = alert.warningType !== undefined;
-            const time = new Date(isViolation ? alert.timestamp : alert.issuedAt);
-            const severity = isViolation ? alert.severity : alert.severity;
-            const statusColor = getStatusColor(
-              severity === 'high' ? 'Suspicious' : severity === 'medium' ? 'Warning' : 'Normal'
-            );
+const time = new Date(isViolation ? alert.timestamp : alert.issuedAt);
+  const severity = isViolation ? alert.severity : alert.severity;
 
             return (
               <div key={idx} className={`p-3 rounded-lg border text-xs ${getStatusBgClass(
@@ -148,11 +150,22 @@ const AlertPanel = ({ violations, warnings, onClose }) => {
               )}`}>
                 <div className="flex items-start justify-between mb-1">
                   <span className="font-medium">
-                    {isViolation ? alert.type : alert.warningType}
-                  </span>
+                    {isViolation
+                      ? alert.type || alert.event_type || 'Violation'
+                      : alert.warningType || alert.type || alert.event_type || 'Warning'}
+                </span>
                   <span className="text-slate-500">{time.toLocaleTimeString()}</span>
                 </div>
                 <p className="text-slate-300 line-clamp-2">{alert.details || alert.message}</p>
+                {alert.screenshotDataUrl && (
+                  <div className="mt-3 overflow-hidden rounded-lg border border-white/10 bg-black/20">
+                    <img
+                      src={alert.screenshotDataUrl}
+                      alt="Detection screenshot"
+                      className="w-full max-h-40 object-cover"
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -164,7 +177,9 @@ const AlertPanel = ({ violations, warnings, onClose }) => {
 
 // Evidence Viewer
 const EvidenceViewer = ({ evidence, selectedViolationId }) => {
-  const selectedEvidence = evidence.filter(e => !selectedViolationId || e.violationId === selectedViolationId);
+  // ✅ DEFENSIVE: Ensure evidence is an array before filtering
+  const evidenceArray = Array.isArray(evidence) ? evidence : [];
+  const selectedEvidence = evidenceArray.filter(e => !selectedViolationId || e.violationId === selectedViolationId);
 
   return (
     <div className="glass-card p-4">
@@ -205,9 +220,11 @@ const EvidenceViewer = ({ evidence, selectedViolationId }) => {
 
 // Event History
 const EventHistory = ({ events, studentId }) => {
+  // ✅ DEFENSIVE: Ensure events is an array before filtering
+  const eventsArray = Array.isArray(events) ? events : [];
   const displayEvents = studentId 
-    ? events.filter(e => e.studentId === studentId)
-    : events;
+    ? eventsArray.filter(e => e && e.studentId === studentId)
+    : eventsArray;
 
   return (
     <div className="glass-card p-4">
@@ -220,15 +237,186 @@ const EventHistory = ({ events, studentId }) => {
           {displayEvents.slice(0, 15).map((event, idx) => (
             <div key={idx} className="p-2 rounded-lg border border-white/5 bg-surface-800/30">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300">{event.eventType}</span>
-                <span className="text-xs text-slate-500">{new Date(event.timestamp).toLocaleTimeString()}</span>
+                <span className="text-xs font-medium text-slate-300">{event?.eventType || 'Unknown'}</span>
+                <span className="text-xs text-slate-500">{event?.timestamp ? new Date(event.timestamp).toLocaleTimeString() : 'N/A'}</span>
               </div>
-              {event.details && (
+              {event?.details && (
                 <p className="text-xs text-slate-400 mt-1 line-clamp-1">{event.details}</p>
               )}
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+};
+
+const StudentActionPanel = ({ selectedSession, ignored, onIgnore, onSendWarning, onFlag, onEliminate, onTerminate, loading, notice }) => {
+  const studentName = selectedSession
+    ? (typeof selectedSession.studentId === 'string' ? selectedSession.studentId : selectedSession.studentId?.name || selectedSession.studentId?._id || 'Unknown student')
+    : null;
+
+  return (
+    <div className="glass-card p-4">
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <h3 className="text-lg font-bold text-white">Teacher Controls</h3>
+          {selectedSession && <p className="text-xs text-slate-400">{studentName}</p>}
+        </div>
+      </div>
+
+      {!selectedSession ? (
+        <div className="text-xs text-slate-500">Select a student session from the list to manage actions instantly.</div>
+      ) : (
+        <div className="space-y-3">
+          <div className="text-xs text-slate-400">Current session: <span className="text-white">{selectedSession.sessionStatus}</span></div>
+          {ignored && <div className="text-xs text-amber-300">Ignored: student status will render as Normal locally until refresh.</div>}
+
+          <button
+            onClick={onIgnore}
+            disabled={loading}
+            className="w-full rounded-lg border border-white/10 bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          >
+            Ignore
+          </button>
+
+          <button
+            onClick={onSendWarning}
+            disabled={loading}
+            className="w-full rounded-lg border border-white/10 bg-amber-500 px-4 py-2 text-sm font-medium text-slate-900 hover:bg-amber-400 disabled:opacity-50"
+          >
+            Send Warning
+          </button>
+
+          <button
+            onClick={onFlag}
+            disabled={loading}
+            className="w-full rounded-lg border border-white/10 bg-orange-500 px-4 py-2 text-sm font-medium text-white hover:bg-orange-400 disabled:opacity-50"
+          >
+            Flag Student
+          </button>
+
+          <button
+            onClick={onEliminate}
+            disabled={loading}
+            className="w-full rounded-lg border border-white/10 bg-red-500 px-4 py-2 text-sm font-medium text-white hover:bg-red-400 disabled:opacity-50"
+          >
+            Eliminate Student
+          </button>
+
+          <button
+            onClick={onTerminate}
+            disabled={loading}
+            className="w-full rounded-lg border border-white/10 bg-slate-700 px-4 py-2 text-sm font-medium text-white hover:bg-slate-600 disabled:opacity-50"
+          >
+            Terminate Exam Session
+          </button>
+
+          {notice && <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-100">{notice}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Student Camera Viewer
+const StudentCameraViewer = ({ selectedSession, studentId }) => {
+  const [cameraUrl, setCameraUrl] = useState('http://192.168.1.71:8080/video');
+  const [showSettings, setShowSettings] = useState(false);
+  const [customUrl, setCustomUrl] = useState(cameraUrl);
+  const [liveDetections, setLiveDetections] = useState({ counts: {}, predictions: [] });
+
+  const handleSaveCamera = () => {
+    setCameraUrl(customUrl);
+    localStorage.setItem(`student-camera-${studentId}`, customUrl);
+    setShowSettings(false);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Side Camera Stream */}
+      <div className="glass-card p-4">
+        <div className="flex items-center justify-between mb-4">
+          <div>
+            <h3 className="text-lg font-bold text-white">Live Camera</h3>
+            {selectedSession && (
+              <p className="text-xs text-slate-400">
+                {typeof selectedSession.studentId === 'string' ? selectedSession.studentId : selectedSession.studentId?.name || selectedSession.studentId?._id}
+              </p>
+            )}
+          </div>
+          <button
+            onClick={() => setShowSettings(!showSettings)}
+            className="text-slate-400 hover:text-white text-lg transition"
+          >
+            ⚙️
+          </button>
+        </div>
+
+        {!selectedSession ? (
+          <div className="w-full aspect-video bg-surface-800/50 rounded-lg border border-white/10 flex items-center justify-center">
+            <p className="text-xs text-slate-500">Select a student to view camera stream</p>
+          </div>
+        ) : (
+          <>
+            <SideCameraStream 
+            defaultUrl={cameraUrl}
+            width="100%"
+            height="auto"
+            label={`${typeof selectedSession.studentId === 'string' ? selectedSession.studentId : selectedSession.studentId?.name || 'Camera'} - Live Feed`}
+            studentId={typeof selectedSession.studentId === 'string' ? selectedSession.studentId : selectedSession.studentId?._id}
+            examId={selectedSession?.examId}
+            detectionInterval={1000}
+            confidenceThreshold={0.5}
+            consecutiveConfirmations={3}
+            onStreamChange={(url) => {
+              setCameraUrl(url);
+              localStorage.setItem(`student-camera-${studentId}`, url);
+            }}
+            onDetections={({ counts, predictions }) => {
+              setLiveDetections({ counts, predictions });
+            }}
+          />
+
+          {/* Compact detection summary */}
+          <div className="mt-2 text-xs text-slate-300">
+            <div>Persons: {liveDetections.counts?.person || 0} {liveDetections.counts?.person > 1 && <span className="text-amber-300">⚠</span>}</div>
+            <div>Laptops: {liveDetections.counts?.laptop || 0} { ( (liveDetections.counts?.laptop || 0) + (liveDetections.counts?.tv || 0) ) > 1 && <span className="text-amber-300">⚠</span>}</div>
+            <div>Phones: {liveDetections.counts?.phone || 0} {liveDetections.counts?.phone > 0 && <span className="text-red-400">🚨</span>}</div>
+          </div>
+          </>
+        )}
+
+        {showSettings && (
+          <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
+            <div>
+              <label className="text-xs text-slate-400 block mb-2">Camera URL</label>
+              <input
+                type="text"
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+                placeholder="http://192.168.1.71:8080/video"
+                className="w-full bg-surface-800 border border-white/10 rounded px-3 py-2 text-white text-xs focus:outline-none focus:border-cyan-500"
+              />
+              <button
+                onClick={handleSaveCamera}
+                className="mt-2 w-full bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1.5 rounded text-xs transition-colors"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* WebRTC Mobile Camera Stream - Teacher view only */}
+      {selectedSession && selectedSession.examId && (
+        <TeacherWebRTCStreamViewer 
+          examId={selectedSession.examId}
+          studentId={selectedSession.studentId}
+          socketService={socketService}
+          className="col-span-1"
+        />
       )}
     </div>
   );
@@ -243,39 +431,36 @@ export default function TeacherLiveMonitoring() {
   const [warnings, setWarnings] = useState([]);
   const [events, setEvents] = useState([]);
   const [evidence, setEvidence] = useState([]);
+  const [selectedSessionId, setSelectedSessionId] = useState(null);
   const [selectedStudentId, setSelectedStudentId] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [ignoredSessions, setIgnoredSessions] = useState([]);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionNotice, setActionNotice] = useState('');
+  const [pageLoading, setPageLoading] = useState(true);
   const [refreshInterval, setRefreshInterval] = useState(3000);
-  const socketRef = useRef(null);
+  
+  // ✅ Initialize centralized Socket.IO connection
+  // Uses singleton pattern - prevents duplicate connections
+  // useSocket hook handles connection lifecycle automatically
+  const token = localStorage.getItem('token');
+  const userId = localStorage.getItem('userId');
+  const { emit, on, joinRoom, leaveRoom, isConnected } = useSocket(token, userId);
 
-  // Initialize Socket.IO
+  // ✅ Setup admin-monitor room for real-time updates
+  // Teachers join this room to receive all violations, warnings, events from all exams
   useEffect(() => {
-    socketRef.current = io(SOCKET_SERVER_URL, {
-      reconnectionDelay: 1000,
-      reconnection: true,
-      reconnectionAttempts: 5,
-      transports: ['websocket'],
+    if (!isConnected) return;
+
+    console.log('[TEACHER_DASHBOARD] Connected to Socket.IO, joining admin-monitor room');
+    joinRoom('admin-monitor');
+
+    // Emit custom event to notify backend that teacher joined monitoring
+    emit('teacher-joined-monitoring', {
+      userId,
+      timestamp: new Date().toISOString(),
     });
 
-    socketRef.current.on('connect', () => {
-      console.log('Teacher dashboard connected to real-time updates');
-      socketRef.current.emit('join-admin-monitor');
-    });
-
-    socketRef.current.on('new-violation', (data) => {
-      setViolations(prev => [data, ...prev].slice(0, 50));
-    });
-
-    socketRef.current.on('new-warning', (data) => {
-      setWarnings(prev => [data, ...prev].slice(0, 50));
-    });
-
-    return () => {
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-      }
-    };
-  }, []);
+  }, [isConnected, joinRoom, emit, userId]);
 
   // Fetch exams
   useEffect(() => {
@@ -290,65 +475,102 @@ export default function TeacherLiveMonitoring() {
     loadExams();
   }, []);
 
-  // Socket.IO Real-Time Updates
+  // ✅ Real-time violation and warning listeners
+  // Violations/warnings are emitted to admin-monitor room by backend
   useEffect(() => {
-    if (!activeExamId) return;
+    if (!isConnected) return;
 
-    const token = localStorage.getItem('token');
-    const socket = io(SOCKET_SERVER_URL, {
-      auth: { token },
-      reconnection: true,
-      reconnectionDelay: 1000,
-      reconnectionDelayMax: 5000,
-      reconnectionAttempts: 5
-    });
-
-    // Join exam monitoring room
-    socket.emit('join-exam', {
-      examId: activeExamId,
-      userId: localStorage.getItem('userId'),
-    });
-
-    console.log(`[TeacherLiveMonitoring] Joining exam-${activeExamId}`);
-
-    // Listen for new violations
-    socket.on('new-violation', (violationData) => {
-      console.log('📋 New violation received:', violationData);
+    // ✅ Listen for new violations from any exam (admin-monitor room)
+    const cleanupViolation = on('new-violation', (violationData) => {
+      console.log('[TEACHER_DASHBOARD] New violation:', violationData);
       setViolations(prev => {
         const exists = prev.find(v => v._id === violationData._id);
         if (exists) return prev;
-        return [violationData, ...prev];
+        return [violationData, ...prev].slice(0, 50);
       });
     });
 
-    // Listen for new warnings
-    socket.on('new-warning', (warningData) => {
-      console.log('⚠️ New warning received:', warningData);
+    // ✅ Listen for new warnings from any exam (admin-monitor room)
+    const cleanupWarning = on('new-warning', (warningData) => {
+      console.log('[TEACHER_DASHBOARD] New warning:', warningData);
       setWarnings(prev => {
         const exists = prev.find(w => w._id === warningData._id);
         if (exists) return prev;
-        return [warningData, ...prev];
+        return [warningData, ...prev].slice(0, 50);
       });
     });
 
-    // Connection handlers
-    socket.on('connect', () => {
-      console.log('✅ Socket.IO connected:', socket.id);
+    // ✅ Listen for exam-level events
+    const cleanupExamEvent = on('exam-event', (eventData) => {
+      console.log('[TEACHER_DASHBOARD] Exam event:', eventData);
+      if (eventData.examId === activeExamId) {
+        setEvents(prev => [eventData, ...prev].slice(0, 50));
+      }
     });
 
-    socket.on('disconnect', (reason) => {
-      console.log('❌ Socket.IO disconnected:', reason);
+    // ✅ Listen for session status changes (real-time dashboard updates)
+    const cleanupSessionStatus = on('session-status-changed', (data) => {
+      console.log('[TEACHER_DASHBOARD] Session status changed:', data);
+      if (data.examId === activeExamId) {
+        setSessions(prev =>
+          prev.map(session =>
+            session._id === data.sessionId
+              ? { ...session, ...data.updates }
+              : session
+          )
+        );
+      }
     });
 
-    socket.on('connect_error', (error) => {
-      console.error('⚠️ Socket.IO connection error:', error);
+    // ✅ Listen for camera status updates (critical for monitoring)
+    const cleanupCamera = on('camera-status-update', (data) => {
+      console.log('[TEACHER_DASHBOARD] Camera status:', data);
+      if (data.examId === activeExamId) {
+        setSessions(prev =>
+          prev.map(session =>
+            session.studentId === data.studentId
+              ? {
+                  ...session,
+                  [`${data.cameraType}CameraActive`]: data.isActive,
+                }
+              : session
+          )
+        );
+      }
     });
 
+    // Cleanup all listeners
     return () => {
-      socket.disconnect();
-      console.log('[TeacherLiveMonitoring] Socket disconnected');
+      cleanupViolation?.();
+      cleanupWarning?.();
+      cleanupExamEvent?.();
+      cleanupSessionStatus?.();
+      cleanupCamera?.();
     };
-  }, [activeExamId]);
+
+  }, [isConnected, on, activeExamId]);
+
+  // ✅ Join exam room when active exam changes
+  useEffect(() => {
+    if (!activeExamId || !isConnected) return;
+
+    console.log(`[TEACHER_DASHBOARD] Joining exam room: exam-${activeExamId}`);
+    joinRoom(`exam-${activeExamId}`);
+
+    // Emit event to notify backend
+    emit('join-exam', {
+      examId: activeExamId,
+      userId,
+      role: 'teacher',
+    });
+
+    // Cleanup: leave room when exam changes
+    return () => {
+      console.log(`[TEACHER_DASHBOARD] Leaving exam room: exam-${activeExamId}`);
+      leaveRoom(`exam-${activeExamId}`);
+    };
+
+  }, [activeExamId, isConnected, joinRoom, leaveRoom, emit, userId]);
 
   // Fetch data for active exam
   useEffect(() => {
@@ -356,7 +578,7 @@ export default function TeacherLiveMonitoring() {
 
     const loadData = async () => {
       try {
-        setLoading(true);
+        setPageLoading(true);
         const [sessionsRes, violationsRes, warningsRes, eventsRes, evidenceRes] = await Promise.all([
           examSessionAPI.getByExam(activeExamId),
           violationAPI.getForExam(activeExamId),
@@ -365,15 +587,72 @@ export default function TeacherLiveMonitoring() {
           evidenceAPI.getByExam(activeExamId),
         ]);
 
-        setSessions(sessionsRes.sessions || []);
-        setViolations(violationsRes || []);
-        setWarnings(warningsRes.warnings || []);
-        setEvents(eventsRes.events || []);
-        setEvidence(evidenceRes.evidence || []);
+        // ✅ DEFENSIVE PROGRAMMING: Ensure all data is properly structured as arrays
+        // API might return { data: [...] } or { violations: [...] } or direct array
+        // We normalize all responses to ensure they're always arrays
+        
+        setSessions(Array.isArray(sessionsRes) ? sessionsRes : (sessionsRes?.sessions || []));
+        
+        // ✅ FIX: Handle violations response properly
+        // Check if it's already an array, or if it's an object with a violations property
+        let violationsArray = [];
+        if (Array.isArray(violationsRes)) {
+          violationsArray = violationsRes;
+        } else if (violationsRes?.violations && Array.isArray(violationsRes.violations)) {
+          violationsArray = violationsRes.violations;
+        } else if (violationsRes && typeof violationsRes === 'object') {
+          // If it's an object but doesn't have a violations property, try to extract array
+          console.warn('[TEACHER_DASHBOARD] Unexpected violations response format:', violationsRes);
+          violationsArray = [];
+        }
+        setViolations(violationsArray);
+        
+        // ✅ FIX: Handle warnings response properly
+        let warningsArray = [];
+        if (Array.isArray(warningsRes)) {
+          warningsArray = warningsRes;
+        } else if (warningsRes?.warnings && Array.isArray(warningsRes.warnings)) {
+          warningsArray = warningsRes.warnings;
+        } else if (warningsRes && typeof warningsRes === 'object') {
+          console.warn('[TEACHER_DASHBOARD] Unexpected warnings response format:', warningsRes);
+          warningsArray = [];
+        }
+        setWarnings(warningsArray);
+        
+        // ✅ FIX: Handle events response properly
+        let eventsArray = [];
+        if (Array.isArray(eventsRes)) {
+          eventsArray = eventsRes;
+        } else if (eventsRes?.events && Array.isArray(eventsRes.events)) {
+          eventsArray = eventsRes.events;
+        } else if (eventsRes && typeof eventsRes === 'object') {
+          console.warn('[TEACHER_DASHBOARD] Unexpected events response format:', eventsRes);
+          eventsArray = [];
+        }
+        setEvents(eventsArray);
+        
+        // ✅ FIX: Handle evidence response properly
+        let evidenceArray = [];
+        if (Array.isArray(evidenceRes)) {
+          evidenceArray = evidenceRes;
+        } else if (evidenceRes?.evidence && Array.isArray(evidenceRes.evidence)) {
+          evidenceArray = evidenceRes.evidence;
+        } else if (evidenceRes && typeof evidenceRes === 'object') {
+          console.warn('[TEACHER_DASHBOARD] Unexpected evidence response format:', evidenceRes);
+          evidenceArray = [];
+        }
+        setEvidence(evidenceArray);
+        
       } catch (err) {
-        console.error('Failed to load exam data:', err);
+        console.error('[TEACHER_DASHBOARD] Failed to load exam data:', err);
+        // ✅ On error, ensure all state is set to empty arrays (not undefined)
+        setSessions([]);
+        setViolations([]);
+        setWarnings([]);
+        setEvents([]);
+        setEvidence([]);
       } finally {
-        setLoading(false);
+        setPageLoading(false);
       }
     };
 
@@ -382,10 +661,100 @@ export default function TeacherLiveMonitoring() {
     return () => clearInterval(interval);
   }, [activeExamId, refreshInterval]);
 
-  const studentCount = sessions.length;
-  const violationCount = violations.length;
-  const warningCount = warnings.length;
-  const suspiciousCount = violations.filter(v => v.severity === 'high').length;
+  const selectedSession = sessions.find(session => session._id === selectedSessionId) || null;
+
+  const handleSelectStudent = (sessionId) => {
+    const session = sessions.find(s => s._id === sessionId);
+    setSelectedSessionId(sessionId);
+    setSelectedStudentId(session ? (typeof session.studentId === 'string' ? session.studentId : session.studentId?._id) : null);
+    setActionNotice('');
+  };
+
+  const handleIgnoreSession = () => {
+    if (!selectedSessionId) return;
+    setIgnoredSessions(prev => prev.includes(selectedSessionId) ? prev : [...prev, selectedSessionId]);
+    setActionNotice('Student ignored locally. Status updated instantly.');
+  };
+
+  const handleSendWarning = async () => {
+    if (!selectedSession) return;
+    setActionLoading(true);
+    try {
+      const warning = await warningAPI.create({
+        studentId: selectedSession.studentId,
+        examId: activeExamId,
+        warningType: 'visual',
+        message: 'Teacher issued warning',
+        severity: 'medium',
+        reason: 'Manual teacher warning',
+        actionTaken: 'teacher_warning',
+      });
+      setWarnings(prev => [warning.data || warning, ...prev].slice(0, 50));
+      setSessions(prev => prev.map(session => session._id === selectedSessionId ? { ...session, warningCount: (session.warningCount || 0) + 1 } : session));
+      setActionNotice('Warning sent successfully.');
+    } catch (err) {
+      console.error('Send warning failed', err);
+      setActionNotice('Failed to send warning.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleFlagSession = async () => {
+    if (!selectedSessionId) return;
+    setActionLoading(true);
+    try {
+      const response = await examSessionAPI.flag(selectedSessionId, { reviewNotes: 'Flagged by teacher on dashboard' });
+      const updatedSession = response.data || response;
+      setSessions(prev => prev.map(session => session._id === selectedSessionId ? updatedSession : session));
+      setActionNotice('Student session flagged for review.');
+    } catch (err) {
+      console.error('Flag student failed', err);
+      setActionNotice('Failed to flag student.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleUpdateSessionStatus = async (statusPayload, successMessage) => {
+    if (!selectedSessionId) return;
+    setActionLoading(true);
+    try {
+      const response = await examSessionAPI.updateStatus(selectedSessionId, statusPayload);
+      const updatedSession = response.data || response;
+      setSessions(prev => prev.map(session => session._id === selectedSessionId ? updatedSession : session));
+      setActionNotice(successMessage);
+    } catch (err) {
+      console.error('Session action failed', err);
+      setActionNotice('Action failed.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleEliminateSession = () => {
+    handleUpdateSessionStatus({
+      sessionStatus: 'submitted',
+      autoSubmitted: true,
+      submissionReason: 'manual_elimination',
+      endTime: new Date().toISOString(),
+    }, 'Student eliminated and session submitted.');
+  };
+
+  const handleTerminateSession = () => {
+    handleUpdateSessionStatus({
+      sessionStatus: 'completed',
+      submissionReason: 'manual_termination',
+      endTime: new Date().toISOString(),
+    }, 'Exam session terminated.');
+  };
+
+  // ✅ DEFENSIVE: Ensure all counts are safe even if data is missing/invalid
+  const studentCount = Array.isArray(sessions) ? sessions.length : 0;
+  const warningCount = Array.isArray(warnings) ? warnings.length : 0;
+  const suspiciousCount = Array.isArray(violations) 
+    ? violations.filter(v => v && v.severity === 'high').length 
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -405,6 +774,12 @@ export default function TeacherLiveMonitoring() {
         ))}
       </div>
 
+      {pageLoading && (
+        <div className="glass-card p-3 text-xs text-slate-300 border border-white/10 bg-slate-950/50">
+          Monitoring dashboard loading exam data...
+        </div>
+      )}
+
       {/* Main Content Grid */}
       <div className="grid grid-cols-3 gap-6">
         {/* Left Column - Live Monitoring */}
@@ -415,22 +790,39 @@ export default function TeacherLiveMonitoring() {
             setActiveExamId={setActiveExamId}
             sessions={sessions}
             violations={violations}
+            selectedSessionId={selectedSessionId}
+            onSelectSession={handleSelectStudent}
           />
         </div>
 
-        {/* Middle Column - Alerts and Events */}
+        {/* Middle Column - Camera and Alerts */}
         <div className="col-span-1 space-y-6">
+          <StudentCameraViewer 
+            selectedSession={selectedSession}
+            studentId={selectedStudentId}
+          />
           <AlertPanel
             violations={violations}
             warnings={warnings}
           />
         </div>
 
-        {/* Right Column - Evidence and History */}
+        {/* Right Column - Teacher Actions, Evidence and History */}
         <div className="col-span-1 space-y-6">
+          <StudentActionPanel
+            selectedSession={selectedSession}
+            ignored={ignoredSessions.includes(selectedSessionId)}
+            onIgnore={handleIgnoreSession}
+            onSendWarning={handleSendWarning}
+            onFlag={handleFlagSession}
+            onEliminate={handleEliminateSession}
+            onTerminate={handleTerminateSession}
+            loading={actionLoading}
+            notice={actionNotice}
+          />
           <EvidenceViewer 
             evidence={evidence}
-            selectedViolationId={selectedStudentId}
+            selectedViolationId={selectedSessionId}
           />
           <EventHistory 
             events={events}

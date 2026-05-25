@@ -7,18 +7,9 @@ const ALERT_EVENTS = new Set([
   'book_detected',
   'paper_detected',
   'person_absent',
-  'head_movement',
-  'head_left',
-  'head_right',
-  'head_down',
-  'looking_left',
-  'looking_right',
-  'looking_down',
-  'gaze_away',
-  'hidden_paper',
-  'hand_movement',
-  'side_face',
   'unauthorized_object',
+  'tab_switch',
+  'fullscreen_exit',
 ]);
 
 const SEVERITY_MAP = {
@@ -27,18 +18,9 @@ const SEVERITY_MAP = {
   book_detected: 'medium',
   paper_detected: 'medium',
   person_absent: 'high',
-  head_movement: 'medium',
-  head_left: 'medium',
-  head_right: 'medium',
-  head_down: 'medium',
-  looking_left: 'medium',
-  looking_right: 'medium',
-  looking_down: 'medium',
-  gaze_away: 'medium',
-  hidden_paper: 'high',
-  hand_movement: 'medium',
-  side_face: 'medium',
   unauthorized_object: 'high',
+  tab_switch: 'high',
+  fullscreen_exit: 'high',
 };
 
 const TYPE_MAP = {
@@ -47,18 +29,9 @@ const TYPE_MAP = {
   book_detected: 'object_detected',
   paper_detected: 'object_detected',
   person_absent: 'no_face',
-  head_movement: 'movement_detected',
-  head_left: 'movement_detected',
-  head_right: 'movement_detected',
-  head_down: 'movement_detected',
-  looking_left: 'movement_detected',
-  looking_right: 'movement_detected',
-  looking_down: 'movement_detected',
-  gaze_away: 'movement_detected',
-  hidden_paper: 'object_detected',
-  hand_movement: 'movement_detected',
-  side_face: 'side_activity',
   unauthorized_object: 'suspicious_object',
+  tab_switch: 'browser_activity',
+  fullscreen_exit: 'browser_activity',
 };
 
 const normalizePayload = (body) => {

@@ -62,7 +62,13 @@ export default function ModeTraining() {
   }, [examId]);
 
   useEffect(() => {
-    return () => { if (streamRef.current) streamRef.current.getTracks().forEach(t => t.stop()); };
+    // Setup: No setup needed for unmount cleanup
+    // Cleanup: Stop all stream tracks on unmount
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(t => t.stop());
+      }
+    };
   }, []);
 
   useEffect(() => {
