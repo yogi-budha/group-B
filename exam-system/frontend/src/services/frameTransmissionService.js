@@ -5,8 +5,9 @@
  */
 
 import axios from 'axios';
+import { getApiUrl } from '../config/networkConfig';
 
-const API_URL = process.env.REACT_APP_API_URL || 'http://192.168.100.5:5000/api';
+const API_URL = process.env.REACT_APP_API_URL || getApiUrl();
 
 export const FRAME_TRANSMISSION_CONFIG = {
   BATCH_SIZE: 1, // Send frames individually

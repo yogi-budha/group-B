@@ -126,6 +126,23 @@ cd frontend && npm start
 
 Open http://localhost:3000
 
+### Vercel Deployment
+
+1. Deploy the frontend from `frontend/` using Vercel.
+2. Set these environment variables in Vercel:
+   - `REACT_APP_API_URL=https://your-backend-domain.com/api`
+   - `REACT_APP_SOCKET_URL=https://your-backend-domain.com`
+   - `REACT_APP_FRONTEND_URL=https://your-frontend-domain.com`
+3. Deploy the backend to a Node host that supports long-running Express servers and Socket.IO (for example Render, Fly, Railway, or a VPS).
+4. In the backend host, configure:
+   - `MONGODB_URI` to your MongoDB connection string
+   - `JWT_SECRET` to a strong secret
+   - `CLIENT_URL=https://your-frontend-domain.com`
+   - `PORT` if not defaulting to 5000
+   - `ENABLE_SECONDARY_CAMERA_SERVICE=true` only if Python is available
+
+> Note: Vercel is ideal for the React frontend. The backend uses Socket.IO and optional Python support, so it needs a traditional Node deployment rather than pure Vercel serverless functions.
+
 ### Docker (Alternative)
 
 ```bash

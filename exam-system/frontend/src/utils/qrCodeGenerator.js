@@ -3,6 +3,21 @@
  * Creates QR codes for phone camera connection
  */
 
+const getFrontendUrl = () => {
+  if (process.env.REACT_APP_FRONTEND_URL) {
+    return process.env.REACT_APP_FRONTEND_URL.replace(/\/$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location && window.location.origin) {
+    return window.location.origin.replace(/\/$/, '');
+  }
+  return 'http://localhost:3000';
+};
+
+const buildPhoneCameraUrl = (sessionCode) => {
+  const frontendUrl = getFrontendUrl();
+  return `${frontendUrl}/phone-camera?code=${encodeURIComponent(sessionCode)}`;
+};
+
 /**
  * Generate QR code data URL using QR Server API
  * This is a simple solution that works in browser without dependencies
@@ -14,8 +29,7 @@ export const generateQRCode = (sessionCode, size = 300) => {
   if (!sessionCode) {
     throw new Error('Session code is required');
   }
-  // Use computer's IP for QR code
-  const text = `http://192.168.100.5:3000/phone-camera?code=${sessionCode}`;
+  const text = buildPhoneCameraUrl(sessionCode);
   const encodedText = encodeURIComponent(text);
   return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodedText}`;
 };
@@ -28,7 +42,7 @@ export const generateQRCodeAlt = (sessionCode, size = 300) => {
   if (!sessionCode) {
     throw new Error('Session code is required');
   }
-  const text = `http://192.168.100.5:3000/phone-camera?code=${sessionCode}`;
+  const text = buildPhoneCameraUrl(sessionCode);
   const encodedText = encodeURIComponent(text);
   return `https://barcode.tec-it.com/barcode.ashx?data=${encodedText}&code=QRCode&multiplebarcodes=false&translate-esc=false`;
 };
@@ -50,7 +64,7 @@ export const copyCodeToClipboard = async (code) => {
  * Get direct phone camera URL
  */
 export const getPhoneCameraURL = (sessionCode) => {
-  return `http://192.168.100.5:3000/phone-camera?code=${sessionCode}`;
+  return buildPhoneCameraUrl(sessionCode);
 };
 
 /**

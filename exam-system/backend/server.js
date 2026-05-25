@@ -35,6 +35,7 @@ const { registerExamEvents } = require('./socket/examEvents');
 
 const app = express();
 const server = http.createServer(app);
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/exam-system';
 
 /**
  * CORS Origin Validator - Accepts local network IPs and configured URLs
@@ -124,7 +125,14 @@ const startPythonSecondaryCameraService = () => {
   }
 };
 
-const secondaryCameraServiceProcess = startPythonSecondaryCameraService();
+const secondaryCameraServiceProcess =
+  process.env.ENABLE_SECONDARY_CAMERA_SERVICE === 'true'
+    ? startPythonSecondaryCameraService()
+    : null;
+
+if (!secondaryCameraServiceProcess) {
+  console.log('[SERVER] Secondary camera Python service disabled. Set ENABLE_SECONDARY_CAMERA_SERVICE=true to enable it.');
+}
 
 // Make io accessible to routes
 app.use((req, res, next) => {
@@ -862,7 +870,7 @@ phoneCameraController.receivePhoneFrame = async (req, res) => {
 };
 
 // MongoDB Connection
-mongoose.connect('mongodb://localhost:27017/exam-system') //process.env.MONGODB_URI || 
+mongoose.connect(MONGODB_URI)
   .then(() => console.log('MongoDB connected'))
   .catch(err => console.error('MongoDB error:', err));
 
